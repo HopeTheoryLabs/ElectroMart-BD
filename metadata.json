@@ -1,0 +1,6 @@
+{
+  "name": "ElectroMartBD",
+  "description": "Bangladesh electronics, robotics, and microcontroller e-commerce storefront with interactive project BOM planning, Firebase persistence, Google Sheets & Drive sync, and AI hardware studio tools.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

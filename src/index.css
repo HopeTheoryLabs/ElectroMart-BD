@@ -1,0 +1,109 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Archivo", "IBM Plex Sans", "Noto Sans Bengali", sans-serif;
+  --font-sans: "IBM Plex Sans", "Noto Sans Bengali", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-carbon: #101214;
+  --color-signal: #F2541B;
+  --color-signal-deep: #C93E0E;
+  --color-stock: #F2F2EF;
+  --color-graphite: #5A6068;
+  --color-focus-ring: #F2541B;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    color: #101214;
+    background-color: #F2F2EF;
+    scroll-behavior: smooth;
+  }
+
+  html.dark {
+    color: #F3F4F6;
+    background-color: #0A0B0D;
+    letter-spacing: 0.008em;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  :focus-visible {
+    outline: 2px solid #F2541B;
+    outline-offset: 2px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Precision architectural grid texture for dark studio showcase */
+.studio-blueprint-grid {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.04) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.04) 1px, transparent 1px);
+  background-size: 48px 48px;
+}
+
+/* Official-style Sign in with Google button (sharp architectural radius) */
+.gsi-material-button {
+  user-select: none;
+  background-color: #ffffff;
+  border: 1px solid #747775;
+  border-radius: 2px;
+  box-sizing: border-box;
+  color: #1f1f1f;
+  cursor: pointer;
+  font-family: "IBM Plex Sans", system-ui, sans-serif;
+  font-size: 13px;
+  font-weight: 600;
+  height: 42px;
+  letter-spacing: 0.01em;
+  outline: none;
+  overflow: hidden;
+  padding: 0 16px;
+  position: relative;
+  text-align: center;
+  transition: background-color 0.16s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.16s;
+  vertical-align: middle;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.gsi-material-button:hover:not(:disabled) {
+  background-color: #f4f4f1;
+  border-color: #101214;
+}
+
+html.dark .gsi-material-button {
+  background-color: #181B20;
+  border-color: #3A404B;
+  color: #F3F4F6;
+}
+
+html.dark .gsi-material-button:hover:not(:disabled) {
+  background-color: #21252C;
+  border-color: #6B7280;
+}
+
+.gsi-material-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

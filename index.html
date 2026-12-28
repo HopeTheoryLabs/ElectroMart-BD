@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ElectroMartBD — Industrial Electronics & Hardware Studio</title>
+    <meta name="description" content="Bangladesh electronics, robotics, and microcontroller storefront with precision BOM planning, Firebase persistence, Google Drive & Sheets sync, and studio tooling." />
+    <meta property="og:title" content="ElectroMartBD — Industrial Electronics & Hardware Studio" />
+    <meta property="og:description" content="Bangladesh electronics, robotics, and microcontroller storefront with precision BOM planning, Firebase persistence, Google Drive & Sheets sync, and studio tooling." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 56 48' fill='none'%3E%3Cg fill='%23F2541B'%3E%3Cpath d='M2 14 14 2h26v8H18l-4 4zm6 5h23v9H8l-6-4.5zm-6 14h12l4 4h22v8H14z'/%3E%3Cpath fill-rule='evenodd' d='M48 6a6 6 0 1 0 0 .01M44 6a2 2 0 1 0 0 .01M39 23.5a6 6 0 1 0 0 .01m-4 0a2 2 0 1 0 0 .01M48 41a6 6 0 1 0 0 .01M44 41a2 2 0 1 0 0 .01'/%3E%3C/g%3E%3C/svg%3E" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=Noto+Sans+Bengali:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <script>
+      (function () {
+        try {
+          window.addEventListener(
+            'error',
+            function (e) {
+              if (
+                e &&
+                typeof e.filename === 'string' &&
+                (e.filename.indexOf('chrome-extension://') === 0 ||
+                  e.filename.indexOf('moz-extension://') === 0)
+              ) {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+              }
+            },
+            true
+          );
+        } catch (e) {}
+        try {
+          var saved = localStorage.getItem('electromartbd_theme_v1');
+          var isDark = saved === 'dark' || (saved !== 'light' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          document.documentElement.classList.toggle('dark', isDark);
+          document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-[#F2F2EF] dark:bg-[#0A0B0D] text-[#101214] dark:text-[#F3F4F6] antialiased transition-colors duration-200">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

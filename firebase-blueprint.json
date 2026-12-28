@@ -1,0 +1,206 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Private customer profile, persisted cart items, and saved parts shortlist for an authenticated ElectroMartBD user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "cartEntries": {
+          "type": "array",
+          "description": "Bounded list of cart items (max 50 entries)."
+        },
+        "shortlistIds": {
+          "type": "array",
+          "description": "Bounded list of saved product IDs (max 50 entries)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "email", "cartEntries", "shortlistIds", "createdAt", "updatedAt"]
+    },
+    "StoreOrder": {
+      "title": "StoreOrder",
+      "description": "Verified e-commerce order placed by a customer with shipping details, line items, and fulfillment status.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orderNumber": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^EMB-[0-9]{8}-[0-9]{4}$"
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 11,
+          "maxLength": 20
+        },
+        "address": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 300
+        },
+        "deliveryZone": {
+          "type": "string",
+          "enum": ["dhaka", "outside"]
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["cod", "bkash", "nagad"]
+        },
+        "itemsSubtotal": {
+          "type": "number"
+        },
+        "deliveryFee": {
+          "type": "number"
+        },
+        "grandTotal": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "confirmed", "dispatched", "delivered", "cancelled"]
+        },
+        "items": {
+          "type": "array",
+          "description": "Bounded list of ordered line items (1 to 50 entries)."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "orderNumber",
+        "customerName",
+        "phone",
+        "address",
+        "deliveryZone",
+        "paymentMethod",
+        "itemsSubtotal",
+        "deliveryFee",
+        "grandTotal",
+        "status",
+        "items",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SavedBom": {
+      "title": "SavedBom",
+      "description": "Custom student/engineer hardware Bill of Materials saved to account and optionally linked to Google Sheets.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "projectType": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "componentIds": {
+          "type": "array",
+          "description": "Bounded list of catalog component indices (1 to 50 entries)."
+        },
+        "totalBdt": {
+          "type": "number"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "sheetUrl": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "title", "projectType", "componentIds", "totalBdt", "createdAt", "updatedAt"]
+    },
+    "AdminMember": {
+      "title": "AdminMember",
+      "description": "Trusted store administrator document for RBAC.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 200
+        }
+      },
+      "required": ["uid", "email"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Private customer account document storing user profile, cart items, and saved shortlist."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/StoreOrder" },
+      "description": "Customer e-commerce orders scoped to ownerId and store administrators."
+    },
+    "/savedBoms/{bomId}": {
+      "schema": { "$ref": "#/entities/SavedBom" },
+      "description": "User-saved project BOM lists and linked Google Sheets references."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminMember" },
+      "description": "Read-only admin membership registry."
+    }
+  }
+}

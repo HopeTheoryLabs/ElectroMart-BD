@@ -1,0 +1,218 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1 / Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Shared Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isBootstrappedAdmin() {
+      return isEmailVerified() && request.auth.token.email == 'hopetheorylabs@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isEmailVerified() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // Validation Blueprint: UserAccount
+    function isValidUserAccount(data, userId) {
+      return data.keys().hasAll([
+        'uid', 'displayName', 'email', 'cartEntries', 'shortlistIds', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid', 'displayName', 'email', 'cartEntries', 'shortlistIds', 'createdAt', 'updatedAt'
+      ]) &&
+      data.uid is string && data.uid == userId && isValidId(data.uid) &&
+      data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+      data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+      data.cartEntries is list && data.cartEntries.size() <= 50 &&
+      (data.cartEntries.size() == 0 || data.cartEntries[0] is map) &&
+      data.shortlistIds is list && data.shortlistIds.size() <= 50 &&
+      (data.shortlistIds.size() == 0 || data.shortlistIds[0] is int) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: StoreOrder
+    function isValidOrder(data) {
+      return data.keys().hasAll([
+        'ownerId', 'orderNumber', 'customerName', 'phone', 'address',
+        'deliveryZone', 'paymentMethod', 'itemsSubtotal', 'deliveryFee',
+        'grandTotal', 'status', 'items', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId', 'orderNumber', 'customerName', 'phone', 'address',
+        'deliveryZone', 'paymentMethod', 'itemsSubtotal', 'deliveryFee',
+        'grandTotal', 'status', 'items', 'notes', 'createdAt', 'updatedAt'
+      ]) &&
+      data.ownerId is string && isValidId(data.ownerId) &&
+      data.orderNumber is string && data.orderNumber.size() >= 8 && data.orderNumber.size() <= 32 &&
+      data.orderNumber.matches('^EMB-[0-9]{8}-[0-9]{4}$') &&
+      data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 120 &&
+      data.phone is string && data.phone.size() >= 11 && data.phone.size() <= 20 &&
+      data.address is string && data.address.size() >= 8 && data.address.size() <= 300 &&
+      data.deliveryZone in ['dhaka', 'outside'] &&
+      data.paymentMethod in ['cod', 'bkash', 'nagad'] &&
+      data.itemsSubtotal is number && data.itemsSubtotal >= 0 && data.itemsSubtotal <= 10000000 &&
+      data.deliveryFee is number && data.deliveryFee >= 0 && data.deliveryFee <= 100000 &&
+      data.grandTotal is number && data.grandTotal >= 0 && data.grandTotal <= 10100000 &&
+      data.status in ['pending', 'confirmed', 'dispatched', 'delivered', 'cancelled'] &&
+      data.items is list && data.items.size() >= 1 && data.items.size() <= 50 &&
+      data.items[0] is map &&
+      (!('notes' in data) || (data.notes is string && data.notes.size() <= 400)) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: SavedBom
+    function isValidSavedBom(data) {
+      return data.keys().hasAll([
+        'ownerId', 'title', 'projectType', 'componentIds', 'totalBdt', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId', 'title', 'projectType', 'componentIds', 'totalBdt', 'notes', 'sheetUrl', 'createdAt', 'updatedAt'
+      ]) &&
+      data.ownerId is string && isValidId(data.ownerId) &&
+      data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
+      data.projectType is string && data.projectType.size() >= 2 && data.projectType.size() <= 60 &&
+      data.componentIds is list && data.componentIds.size() >= 1 && data.componentIds.size() <= 50 &&
+      data.componentIds[0] is int &&
+      data.totalBdt is number && data.totalBdt >= 0 && data.totalBdt <= 10000000 &&
+      (!('notes' in data) || (data.notes is string && data.notes.size() <= 600)) &&
+      (!('sheetUrl' in data) || (data.sheetUrl is string && data.sheetUrl.size() <= 300)) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    // /users/{userId}: Strictly private customer profile, cart, and shortlist
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if false;
+      allow create: if isEmailVerified() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserAccount(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isEmailVerified() &&
+        isValidId(userId) &&
+        isValidUserAccount(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'cartEntries', 'shortlistIds', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // /orders/{orderId}: Customer orders with strict owner scoping and terminal state lock
+    match /orders/{orderId} {
+      allow get: if isSignedIn() && isValidId(orderId) && (
+        existing().ownerId == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerId == request.auth.uid || isAdmin()
+      );
+      allow create: if isEmailVerified() &&
+        isValidId(orderId) &&
+        isValidOrder(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isEmailVerified() &&
+        isValidId(orderId) &&
+        isValidOrder(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().orderNumber == existing().orderNumber &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().ownerId == request.auth.uid &&
+            existing().status == 'pending' &&
+            incoming().status == 'cancelled' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    // /savedBoms/{bomId}: User-saved project Bills of Materials
+    match /savedBoms/{bomId} {
+      allow get: if isSignedIn() && isValidId(bomId) && (
+        existing().ownerId == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerId == request.auth.uid || isAdmin()
+      );
+      allow create: if isEmailVerified() &&
+        isValidId(bomId) &&
+        isValidSavedBom(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isEmailVerified() &&
+        isValidId(bomId) &&
+        isValidSavedBom(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().ownerId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'projectType', 'componentIds', 'totalBdt', 'notes', 'sheetUrl', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isEmailVerified() && isValidId(bomId) && (
+        existing().ownerId == request.auth.uid || isAdmin()
+      );
+    }
+
+    // /admins/{adminId}: Read-only RBAC lookup table
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if false;
+      allow create, update, delete: if false;
+    }
+  }
+}
