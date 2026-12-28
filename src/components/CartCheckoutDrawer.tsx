@@ -5,9 +5,11 @@ import {
   CheckCircle2,
   ClipboardCopy,
   FileSpreadsheet,
+  FileText,
   Minus,
   Plus,
   ShoppingBag,
+  Tag,
   Trash2,
   Truck,
   X,
@@ -18,7 +20,6 @@ import { useCart } from '../context/CartContext';
 import {
   BD_DISTRICTS,
   buildOrderEnquiryMessage,
-  calculateDeliveryQuote,
   FREE_DELIVERY_THRESHOLD_BDT,
   formatBdt,
   generateOrderNumber,
@@ -28,9 +29,30 @@ import {
   type PaymentMethod,
   type StoreOrder,
 } from '../utils/commerce';
+import { calculateFullCheckoutSummary, PROMO_CODES } from '../utils/pricing';
 import { ProductVisual } from './ProductVisual';
 
 type CheckoutStep = 'cart' | 'shipping' | 'confirmation';
+
+const SAVED_SHIPPING_KEY = 'electromartbd_last_shipping_v1';
+
+interface SavedShippingPrefs {
+  fullName?: string;
+  email?: string;
+  phone?: string;
+  postalCode?: string;
+  address?: string;
+  zone?: DeliveryZone;
+}
+
+function loadSavedShipping(): SavedShippingPrefs {
+  try {
+    const raw = localStorage.getItem(SAVED_SHIPPING_KEY);
+    return raw ? (JSON.parse(raw) as SavedShippingPrefs) : {};
+  } catch {
+    return {};
+  }
+}
 
 interface CartCheckoutDrawerProps {
   isOpen: boolean;
@@ -40,6 +62,7 @@ interface CartCheckoutDrawerProps {
   hasWorkspaceToken: boolean;
   onClose: () => void;
   onPlaceOrder: (order: StoreOrder) => Promise<void>;
+  onOpenInvoice: (order: StoreOrder) => void;
   onExportCartToSheets: () => void;
   onSaveInvoiceToDrive: (order: StoreOrder) => void;
 }
@@ -52,26 +75,31 @@ export function CartCheckoutDrawer({
   hasWorkspaceToken,
   onClose,
   onPlaceOrder,
+  onOpenInvoice,
   onExportCartToSheets,
   onSaveInvoiceToDrive,
 }: CartCheckoutDrawerProps) {
-  const { lineItems, subtotal, updateQty, removeItem, clearCart } = useCart();
+  const { lineItems, updateQty, removeItem, clearCart } = useCart();
+
+  const savedPrefs = loadSavedShipping();
 
   const [step, setStep] = useState<CheckoutStep>('cart');
-  const [zone, setZone] = useState<DeliveryZone>('dhaka');
-  const [district, setDistrict] = useState<string>(BD_DISTRICTS.dhaka[0]);
+  const [zone, setZone] = useState<DeliveryZone>(savedPrefs.zone || 'dhaka');
+  const [district, setDistrict] = useState<string>(BD_DISTRICTS[savedPrefs.zone || 'dhaka'][0]);
   const [feeMode, setFeeMode] = useState<'standard' | 'quote' | 'custom'>('standard');
   const [customFees, setCustomFees] = useState<Record<DeliveryZone, string>>({
     dhaka: '',
     outside: '',
   });
+  const [promoInput, setPromoInput] = useState('');
+  const [appliedPromoRaw, setAppliedPromoRaw] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cod');
   const [paymentRef, setPaymentRef] = useState('');
-  const [fullName, setFullName] = useState(user?.displayName || '');
-  const [email, setEmail] = useState(user?.email || '');
-  const [phone, setPhone] = useState('');
-  const [postalCode, setPostalCode] = useState('');
-  const [address, setAddress] = useState('');
+  const [fullName, setFullName] = useState(savedPrefs.fullName || user?.displayName || '');
+  const [email, setEmail] = useState(savedPrefs.email || user?.email || '');
+  const [phone, setPhone] = useState(savedPrefs.phone || '');
+  const [postalCode, setPostalCode] = useState(savedPrefs.postalCode || '');
+  const [address, setAddress] = useState(savedPrefs.address || '');
   const [notes, setNotes] = useState('');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
@@ -89,6 +117,21 @@ export function CartCheckoutDrawer({
     setDistrict(BD_DISTRICTS[zone][0]);
   }, [zone]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (step === 'confirmation') {
+          setConfirmedOrder(null);
+          setStep('cart');
+        }
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, step, onClose]);
+
   if (!isOpen) return null;
 
   const customNumeric =
@@ -100,8 +143,16 @@ export function CartCheckoutDrawer({
           : Number(customFees[zone])
         : undefined;
 
-  const quote = calculateDeliveryQuote(subtotal, zone, customNumeric);
-  const freeProgressPct = Math.min(100, Math.round((subtotal / FREE_DELIVERY_THRESHOLD_BDT) * 100));
+  const pricing = calculateFullCheckoutSummary(
+    lineItems,
+    appliedPromoRaw,
+    zone,
+    customNumeric
+  );
+  const freeProgressPct = Math.min(
+    100,
+    Math.round((pricing.netSubtotal / FREE_DELIVERY_THRESHOLD_BDT) * 100)
+  );
 
   const handleClose = () => {
     if (step === 'confirmation') {
@@ -111,11 +162,22 @@ export function CartCheckoutDrawer({
     onClose();
   };
 
+  const handleApplyPromo = (codeOverride?: string) => {
+    const nextCode = (codeOverride ?? promoInput).trim().toUpperCase();
+    setPromoInput(nextCode);
+    setAppliedPromoRaw(nextCode);
+  };
+
+  const handleClearPromo = () => {
+    setPromoInput('');
+    setAppliedPromoRaw('');
+  };
+
   const handleCopyEnquiry = async () => {
     const text = buildOrderEnquiryMessage(
-      lineItems,
+      pricing.pricedLines,
       zone,
-      quote.isQuoteOnly ? null : quote.deliveryFee
+      pricing.isQuoteOnly ? null : pricing.deliveryFee
     );
     try {
       await navigator.clipboard.writeText(text);
@@ -131,8 +193,9 @@ export function CartCheckoutDrawer({
     const summary = [
       `ElectroMartBD Order Confirmation #${confirmedOrder.orderNumber}`,
       `Recipient: ${confirmedOrder.customerName} (${confirmedOrder.phone})`,
-      `Delivery: ${confirmedOrder.district ? `${confirmedOrder.district} — ` : ''}${confirmedOrder.address}${confirmedOrder.postalCode ? ` (${confirmedOrder.postalCode})` : ''}`,
+      `Delivery: ${confirmedOrder.address}`,
       `Payment: ${confirmedOrder.paymentMethod.toUpperCase()}${confirmedOrder.paymentRef ? ` · Ref ${confirmedOrder.paymentRef}` : ''}`,
+      ...(confirmedOrder.promoCode ? [`Promo: ${confirmedOrder.promoCode}`] : []),
       ...confirmedOrder.items.map(
         (i) => `• ${i.quantity} × ${i.title} [${i.sku}] = ${formatBdt(i.lineTotal)}`
       ),
@@ -150,7 +213,7 @@ export function CartCheckoutDrawer({
   const handleSubmitOrder = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitError(null);
-    if (lineItems.length === 0) return;
+    if (pricing.pricedLines.length === 0) return;
 
     const validationErrors = validateShippingDetails({
       fullName,
@@ -172,6 +235,22 @@ export function CartCheckoutDrawer({
     setErrors({});
     setSubmitting(true);
     try {
+      try {
+        localStorage.setItem(
+          SAVED_SHIPPING_KEY,
+          JSON.stringify({
+            fullName: fullName.trim(),
+            email: email.trim(),
+            phone: phone.trim(),
+            postalCode: postalCode.trim(),
+            address: address.trim(),
+            zone,
+          })
+        );
+      } catch {
+        // Ignore storage errors
+      }
+
       const orderNumber = generateOrderNumber();
       const fullAddress = `${address.trim()}${district ? `, ${district}` : ''}${postalCode.trim() ? `-${postalCode.trim()}` : ''}`;
       const order: StoreOrder = {
@@ -187,17 +266,22 @@ export function CartCheckoutDrawer({
         deliveryZone: zone,
         paymentMethod,
         paymentRef: paymentRef.trim() || undefined,
-        itemsSubtotal: subtotal,
-        deliveryFee: quote.deliveryFee,
-        grandTotal: quote.grandTotal,
+        promoCode: pricing.appliedPromoCode || undefined,
+        discountAmount: pricing.promoDiscount > 0 ? pricing.promoDiscount : undefined,
+        bulkSavings: pricing.bulkSavings > 0 ? pricing.bulkSavings : undefined,
+        itemsSubtotal: pricing.netSubtotal,
+        deliveryFee: pricing.deliveryFee,
+        grandTotal: pricing.grandTotal,
         status: 'pending',
-        items: lineItems,
+        items: pricing.pricedLines,
         notes: notes.trim() || undefined,
         createdAtIso: new Date().toISOString(),
       };
       await onPlaceOrder(order);
       setConfirmedOrder(order);
       clearCart();
+      setAppliedPromoRaw('');
+      setPromoInput('');
       setStep('confirmation');
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : 'Unable to place order right now.');
@@ -287,9 +371,9 @@ export function CartCheckoutDrawer({
                       Order #{confirmedOrder.orderNumber} Confirmed
                     </div>
                     <p className="text-xs text-[#5A6068] dark:text-[#9198A4] mt-1 leading-relaxed">
-                      Preparing shipment ({quote.etaText}).{' '}
+                      Inventory updated and shipment queued ({pricing.etaText}).{' '}
                       {user
-                        ? 'Synced to your ElectroMartBD account.'
+                        ? 'Synced to your ElectroMartBD Firestore account.'
                         : 'Saved to your browser session. Sign in with Google to sync across devices.'}
                     </p>
                   </div>
@@ -308,14 +392,6 @@ export function CartCheckoutDrawer({
                       {confirmedOrder.phone}
                     </div>
                   </div>
-                  {confirmedOrder.email && (
-                    <div className="col-span-2">
-                      <div className="text-[#5A6068] dark:text-[#9198A4]">Email Receipt</div>
-                      <div className="font-medium text-[#101214] dark:text-[#F3F4F6] mt-0.5">
-                        {confirmedOrder.email}
-                      </div>
-                    </div>
-                  )}
                   <div className="col-span-2">
                     <div className="text-[#5A6068] dark:text-[#9198A4]">Shipping Address</div>
                     <div className="font-medium text-[#101214] dark:text-[#F3F4F6] mt-0.5">
@@ -361,6 +437,7 @@ export function CartCheckoutDrawer({
                         <div className="font-medium text-[#101214] dark:text-[#F3F4F6]">{item.title}</div>
                         <div className="text-xs text-[#5A6068] dark:text-[#9198A4] font-mono">
                           {item.quantity} × {formatBdt(item.unitPrice)} · {item.sku}
+                          {item.bulkDiscountPct ? ` · −${item.bulkDiscountPct}% bulk` : ''}
                         </div>
                       </div>
                       <div className="font-mono font-semibold tabular-nums text-[#101214] dark:text-[#F3F4F6]">
@@ -373,6 +450,14 @@ export function CartCheckoutDrawer({
                       <span>Items subtotal</span>
                       <span className="font-mono tabular-nums">{formatBdt(confirmedOrder.itemsSubtotal)}</span>
                     </div>
+                    {confirmedOrder.discountAmount && confirmedOrder.discountAmount > 0 ? (
+                      <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
+                        <span>Promo ({confirmedOrder.promoCode})</span>
+                        <span className="font-mono tabular-nums">
+                          −{formatBdt(confirmedOrder.discountAmount)}
+                        </span>
+                      </div>
+                    ) : null}
                     <div className="flex justify-between text-[#5A6068] dark:text-[#9198A4]">
                       <span>Delivery ({confirmedOrder.deliveryZone === 'dhaka' ? 'Dhaka Metro' : 'Outside Dhaka'})</span>
                       <span className="font-mono tabular-nums">
@@ -387,20 +472,28 @@ export function CartCheckoutDrawer({
                 </div>
               </div>
 
-              <div className="flex flex-col sm:flex-row gap-2.5">
+              <div className="flex flex-wrap gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => onOpenInvoice(confirmedOrder)}
+                  className="flex-1 h-11 px-4 rounded-[2px] bg-[#F2541B] text-[#101214] text-xs font-bold hover:bg-[#FF6428] transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                >
+                  <FileText className="w-4 h-4" aria-hidden="true" />
+                  <span>Print / PDF Invoice</span>
+                </button>
                 {hasWorkspaceToken && (
                   <button
                     type="button"
                     onClick={() => onSaveInvoiceToDrive(confirmedOrder)}
-                    className="flex-1 h-11 px-4 rounded-[2px] border border-[#101214] dark:border-[#363C47] text-[#101214] dark:text-[#F3F4F6] text-xs font-semibold hover:bg-[#F2F2EF] dark:hover:bg-[#181B20] transition-colors whitespace-nowrap"
+                    className="h-11 px-4 rounded-[2px] border border-[#101214] dark:border-[#363C47] text-[#101214] dark:text-[#F3F4F6] text-xs font-semibold hover:bg-[#F2F2EF] dark:hover:bg-[#181B20] transition-colors whitespace-nowrap"
                   >
-                    Save invoice to Drive
+                    Save to Drive
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={handleClose}
-                  className="flex-1 h-11 px-4 rounded-[2px] bg-[#101214] dark:bg-[#F3F4F6] text-white dark:text-[#101214] text-xs font-bold hover:bg-[#F2541B] dark:hover:bg-[#FF6428] hover:text-[#101214] transition-colors whitespace-nowrap"
+                  className="flex-1 h-11 px-4 rounded-[2px] bg-[#101214] dark:bg-[#F3F4F6] text-white dark:text-[#101214] text-xs font-bold hover:bg-[#252932] dark:hover:bg-white transition-colors whitespace-nowrap"
                 >
                   Continue browsing
                 </button>
@@ -423,16 +516,16 @@ export function CartCheckoutDrawer({
               </button>
             </div>
           ) : step === 'cart' ? (
-            /* STEP 1: CART REVIEW */
+            /* STEP 1: CART REVIEW WITH BULK TIERS & PROMO CODES */
             <>
               {/* Free Delivery Progress Bar */}
               <div className="bg-[#F2F2EF] dark:bg-[#181B20] border border-[#D5D7D2] dark:border-[#252932] rounded-[2px] p-4 space-y-2">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-semibold text-[#101214] dark:text-[#F3F4F6] inline-flex items-center gap-1.5">
                     <Truck className="w-3.5 h-3.5 text-[#C93E0E] dark:text-[#FF6428]" aria-hidden="true" />
-                    {quote.isFreeDelivery
-                      ? 'Free nationwide standard delivery unlocked'
-                      : `Add ${formatBdt(quote.amountToFreeDelivery)} more for free delivery`}
+                    {pricing.isFreeDelivery
+                      ? 'Free standard delivery unlocked'
+                      : `Add ${formatBdt(pricing.amountToFreeDelivery)} more for free delivery`}
                   </span>
                   <span className="font-mono tabular-nums text-[#5A6068] dark:text-[#9198A4]">
                     {freeProgressPct}%
@@ -446,10 +539,14 @@ export function CartCheckoutDrawer({
                 </div>
               </div>
 
-              {/* Line Items */}
+              {/* Line Items with Automatic Bulk Tier Badges */}
               <div className="divide-y divide-[#D5D7D2] dark:divide-[#252932] border border-[#D5D7D2] dark:border-[#252932] rounded-[2px]">
-                {lineItems.map((item) => {
+                {pricing.pricedLines.map((item) => {
                   const prod = productLookup[item.productId];
+                  const nextTierNeed =
+                    item.quantity < 5 ? 5 - item.quantity : item.quantity < 10 ? 10 - item.quantity : 0;
+                  const nextTierPct = item.quantity < 5 ? 5 : 10;
+
                   return (
                     <div key={item.productId} className="p-4 flex items-center gap-3.5">
                       {prod && (
@@ -465,8 +562,22 @@ export function CartCheckoutDrawer({
                         <div className="font-semibold text-sm text-[#101214] dark:text-[#F3F4F6] truncate">
                           {item.title}
                         </div>
-                        <div className="text-xs text-[#5A6068] dark:text-[#9198A4] font-mono mt-0.5">
-                          {item.sku} · {formatBdt(item.unitPrice)} each
+                        <div className="text-xs text-[#5A6068] dark:text-[#9198A4] font-mono mt-0.5 flex flex-wrap items-center gap-x-2">
+                          <span>
+                            {item.sku} · {formatBdt(item.unitPrice)} each
+                          </span>
+                          {item.bulkDiscountPct ? (
+                            <span
+                              data-testid={`bulk-badge-${item.sku}`}
+                              className="text-emerald-700 dark:text-emerald-400 font-semibold"
+                            >
+                              −{item.bulkDiscountPct}% bulk
+                            </span>
+                          ) : nextTierNeed <= 4 ? (
+                            <span className="text-[#C93E0E] dark:text-[#FF6428]">
+                              +{nextTierNeed} for {nextTierPct}% off
+                            </span>
+                          ) : null}
                         </div>
                         <div className="mt-2 flex items-center gap-3">
                           <div className="inline-flex items-center border border-[#B8BCB5] dark:border-[#363C47] rounded-[2px] overflow-hidden">
@@ -501,21 +612,115 @@ export function CartCheckoutDrawer({
                           </button>
                         </div>
                       </div>
-                      <div className="text-sm font-mono font-bold tabular-nums text-[#101214] dark:text-[#F3F4F6] shrink-0">
-                        {formatBdt(item.lineTotal)}
+                      <div className="text-right shrink-0">
+                        <div className="text-sm font-mono font-bold tabular-nums text-[#101214] dark:text-[#F3F4F6]">
+                          {formatBdt(item.lineTotal)}
+                        </div>
+                        {item.bulkDiscountPct ? (
+                          <div className="text-[11px] font-mono line-through text-[#9198A4]">
+                            {formatBdt(item.unitPrice * item.quantity)}
+                          </div>
+                        ) : null}
                       </div>
                     </div>
                   );
                 })}
               </div>
 
-              {/* Delivery Estimator */}
+              {/* Promo Code Module */}
+              <div className="border border-[#D5D7D2] dark:border-[#252932] rounded-[2px] p-4 space-y-2.5 bg-[#FAFAF8] dark:bg-[#14171C]">
+                <div className="flex items-center justify-between text-xs">
+                  <label
+                    htmlFor="promo-code-input"
+                    className="font-semibold text-[#101214] dark:text-[#F3F4F6] inline-flex items-center gap-1.5"
+                  >
+                    <Tag className="w-3.5 h-3.5 text-[#C93E0E] dark:text-[#FF6428]" aria-hidden="true" />
+                    <span>Promo &amp; Student Lab Codes</span>
+                  </label>
+                  {pricing.appliedPromoCode && (
+                    <button
+                      type="button"
+                      onClick={handleClearPromo}
+                      className="text-[11px] font-semibold text-red-700 dark:text-red-400 hover:underline"
+                    >
+                      Remove
+                    </button>
+                  )}
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    id="promo-code-input"
+                    data-testid="promo-code-input"
+                    type="text"
+                    value={promoInput}
+                    onChange={(e) => setPromoInput(e.target.value)}
+                    placeholder="Enter STUDENT10, ROBOTICS150, or DHAKAFREE"
+                    className="flex-1 h-9 px-3 rounded-[2px] bg-white dark:bg-[#181B20] border border-[#B8BCB5] dark:border-[#363C47] font-mono text-xs text-[#101214] dark:text-[#F3F4F6] uppercase focus:border-[#F2541B] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    data-testid="apply-promo-btn"
+                    onClick={() => handleApplyPromo()}
+                    className="h-9 px-4 rounded-[2px] bg-[#101214] dark:bg-[#F3F4F6] text-white dark:text-[#101214] text-xs font-bold hover:bg-[#F2541B] hover:text-[#101214] whitespace-nowrap"
+                  >
+                    Apply
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {PROMO_CODES.map((p) => (
+                    <button
+                      key={p.code}
+                      type="button"
+                      onClick={() => handleApplyPromo(p.code)}
+                      title={p.description}
+                      className={`px-2 py-0.5 rounded-[2px] border font-mono text-[11px] transition-colors ${
+                        pricing.appliedPromoCode === p.code
+                          ? 'bg-[#101214] dark:bg-[#F2541B] text-white dark:text-[#101214] border-[#101214] dark:border-[#F2541B] font-bold'
+                          : 'bg-white dark:bg-[#181B20] border-[#D5D7D2] dark:border-[#2E3440] text-[#5A6068] dark:text-[#9198A4] hover:border-[#101214] dark:hover:border-[#FF6428]'
+                      }`}
+                    >
+                      {p.code} ({p.label})
+                    </button>
+                  ))}
+                </div>
+                {pricing.promoMessage && (
+                  <p
+                    data-testid="promo-success-msg"
+                    className="text-xs font-medium text-emerald-700 dark:text-emerald-400"
+                  >
+                    {pricing.promoMessage}
+                  </p>
+                )}
+                {pricing.promoError && (
+                  <p className="text-xs text-red-600 dark:text-red-400">{pricing.promoError}</p>
+                )}
+              </div>
+
+              {/* Delivery Estimator & Pricing Breakdown */}
               <div className="space-y-4 bg-[#F2F2EF] dark:bg-[#181B20] border border-[#D5D7D2] dark:border-[#252932] rounded-[2px] p-5">
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-semibold text-[#101214] dark:text-[#F3F4F6]">Items subtotal</span>
-                  <span className="text-base font-mono font-bold tabular-nums text-[#101214] dark:text-[#F3F4F6]">
-                    {formatBdt(subtotal)}
-                  </span>
+                <div className="space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between text-[#5A6068] dark:text-[#9198A4]">
+                    <span>Raw items subtotal</span>
+                    <span className="font-mono tabular-nums">{formatBdt(pricing.rawSubtotal)}</span>
+                  </div>
+                  {pricing.bulkSavings > 0 && (
+                    <div
+                      data-testid="bulk-savings-row"
+                      className="flex items-center justify-between text-emerald-700 dark:text-emerald-400 font-semibold"
+                    >
+                      <span>Bulk tier savings (5+ / 10+ units)</span>
+                      <span className="font-mono tabular-nums">−{formatBdt(pricing.bulkSavings)}</span>
+                    </div>
+                  )}
+                  {pricing.promoDiscount > 0 && (
+                    <div
+                      data-testid="promo-savings-row"
+                      className="flex items-center justify-between text-emerald-700 dark:text-emerald-400 font-semibold"
+                    >
+                      <span>Promo discount ({pricing.appliedPromoCode})</span>
+                      <span className="font-mono tabular-nums">−{formatBdt(pricing.promoDiscount)}</span>
+                    </div>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-[#D5D7D2] dark:border-[#252932]">
@@ -578,12 +783,15 @@ export function CartCheckoutDrawer({
                 <div className="pt-3 border-t border-[#D5D7D2] dark:border-[#252932] flex items-center justify-between">
                   <div>
                     <div className="text-sm font-bold text-[#101214] dark:text-[#F3F4F6]">
-                      {quote.isQuoteOnly ? 'Estimated subtotal' : 'Estimated total'}
+                      {pricing.isQuoteOnly ? 'Estimated subtotal' : 'Estimated total'}
                     </div>
-                    <div className="text-xs text-[#5A6068] dark:text-[#9198A4]">{quote.etaText}</div>
+                    <div className="text-xs text-[#5A6068] dark:text-[#9198A4]">{pricing.etaText}</div>
                   </div>
-                  <span className="text-lg font-mono font-bold tabular-nums text-[#101214] dark:text-[#F3F4F6]">
-                    {formatBdt(quote.grandTotal)}
+                  <span
+                    data-testid="cart-grand-total"
+                    className="text-lg font-mono font-bold tabular-nums text-[#101214] dark:text-[#F3F4F6]"
+                  >
+                    {formatBdt(pricing.grandTotal)}
                   </span>
                 </div>
 
@@ -631,14 +839,15 @@ export function CartCheckoutDrawer({
               <div className="flex items-center justify-between bg-[#F2F2EF] dark:bg-[#181B20] border border-[#D5D7D2] dark:border-[#252932] rounded-[2px] px-4 py-3 text-xs">
                 <div>
                   <span className="font-semibold text-[#101214] dark:text-[#F3F4F6]">
-                    {lineItems.reduce((s, i) => s + i.quantity, 0)} items
+                    {pricing.pricedLines.reduce((s, i) => s + i.quantity, 0)} items
                   </span>
                   <span className="text-[#5A6068] dark:text-[#9198A4]">
                     {' '}· {zone === 'dhaka' ? 'Dhaka Metro' : 'Outside Dhaka'}
+                    {pricing.appliedPromoCode ? ` · ${pricing.appliedPromoCode}` : ''}
                   </span>
                 </div>
                 <div className="font-mono font-bold text-[#101214] dark:text-[#F3F4F6] tabular-nums">
-                  {formatBdt(quote.grandTotal)}
+                  {formatBdt(pricing.grandTotal)}
                 </div>
               </div>
 
@@ -842,7 +1051,7 @@ export function CartCheckoutDrawer({
                 >
                   {submitting
                     ? 'Confirming order…'
-                    : `Place simulated order · ${formatBdt(quote.grandTotal)}`}
+                    : `Place order · ${formatBdt(pricing.grandTotal)}`}
                 </button>
               </div>
             </form>

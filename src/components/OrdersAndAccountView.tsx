@@ -1,54 +1,98 @@
 import React, { useState } from 'react';
 import {
+  CheckCircle2,
   FileSpreadsheet,
+  FileText,
   Heart,
   LogOut,
   Package,
   ShoppingCart,
   Trash2,
+  Truck,
   XCircle,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import { PRODUCT_BY_ID } from '../data/catalog';
+import type { ProductItem } from '../data/catalog';
 import type { SavedBomRecord } from '../lib/firebase';
-import { formatBdt, type StoreOrder } from '../utils/commerce';
+import {
+  FULFILLMENT_STAGES,
+  formatBdt,
+  type OrderStatus,
+  type StoreOrder,
+} from '../utils/commerce';
 import { GoogleSignInButton } from './BrandMark';
 
 interface OrdersAndAccountViewProps {
   user: User | null;
   isSigningIn: boolean;
+  canManageFulfillment: boolean;
   orders: StoreOrder[];
   shortlist: Set<number>;
+  productLookup: Record<number, ProductItem>;
   savedBoms: SavedBomRecord[];
   onSignIn: () => void;
   onSignOut: () => void;
   onCancelOrder: (orderId: string) => Promise<void>;
+  onUpdateOrderStatus: (orderId: string, status: OrderStatus, trackingCode?: string) => Promise<void>;
+  onOpenInvoice: (order: StoreOrder) => void;
   onSelectProduct: (productId: number) => void;
   onAddMultipleToCart: (productIds: number[]) => void;
   onDeleteSavedBom: (bomId: string) => Promise<void>;
   onExportOrdersToSheets: () => void;
 }
 
+const STAGE_ORDER: Array<Exclude<OrderStatus, 'cancelled'>> = [
+  'pending',
+  'confirmed',
+  'packed',
+  'dispatched',
+  'delivered',
+];
+
 export function OrdersAndAccountView({
   user,
   isSigningIn,
+  canManageFulfillment,
   orders,
   shortlist,
+  productLookup,
   savedBoms,
   onSignIn,
   onSignOut,
   onCancelOrder,
+  onUpdateOrderStatus,
+  onOpenInvoice,
   onSelectProduct,
   onAddMultipleToCart,
   onDeleteSavedBom,
   onExportOrdersToSheets,
 }: OrdersAndAccountViewProps) {
   const [banglaHelp, setBanglaHelp] = useState(false);
-  const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<'all' | OrderStatus>('all');
+  const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
+  const [trackingDrafts, setTrackingDrafts] = useState<Record<string, string>>({});
 
   const shortlistItems = Array.from(shortlist)
-    .map((id) => PRODUCT_BY_ID[id])
+    .map((id) => productLookup[id])
     .filter(Boolean);
+
+  const filteredOrders =
+    statusFilter === 'all'
+      ? orders
+      : orders.filter((order) => order.status === statusFilter);
+
+  const handleStageAdvance = async (
+    order: StoreOrder,
+    nextStatus: OrderStatus,
+    trackingOverride?: string
+  ) => {
+    setBusyOrderId(order.id);
+    try {
+      await onUpdateOrderStatus(order.id, nextStatus, trackingOverride);
+    } finally {
+      setBusyOrderId(null);
+    }
+  };
 
   return (
     <div className="space-y-10">
@@ -56,15 +100,15 @@ export function OrdersAndAccountView({
       <section className="bg-white dark:bg-[#111317] border border-[#D5D7D2] dark:border-[#252932] rounded-[2px] p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-6">
         <div className="space-y-1.5">
           <div className="text-xs font-mono text-[#C93E0E] dark:text-[#FF6428]">
-            {user ? 'Synced with Firebase Cloud' : 'Local Guest Session'}
+            {user ? 'Synced with Firebase Cloud' : 'Local Guest Session · Fulfillment Simulator Ready'}
           </div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-[#101214] dark:text-[#F3F4F6] tracking-[-0.025em]">
-            {user ? `Account · ${user.displayName || user.email}` : 'Orders, Shortlist & Store Policies'}
+            {user ? `Account · ${user.displayName || user.email}` : 'Orders, Fulfillment & Store Policies'}
           </h1>
           <p className="text-sm text-[#5A6068] dark:text-[#9198A4]">
             {user
-              ? `${user.email} · Cart, shortlist, placed orders, and saved project BOMs persist automatically.`
-              : 'Sign in with Google to persist your cart, shortlist, orders, and saved project BOMs across devices.'}
+              ? `${user.email} · Live order fulfillment stages, commercial PDF invoices, cart, shortlist, and BOMs sync automatically.`
+              : 'Track fulfillment stages, print commercial PDF invoices, or sign in with Google to sync orders and inventory to Firestore.'}
           </p>
         </div>
 
@@ -88,12 +132,12 @@ export function OrdersAndAccountView({
         </div>
       </section>
 
-      {/* Placed Orders Ledger */}
+      {/* Placed Orders & Fulfillment Ledger */}
       <section className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-xl font-extrabold text-[#101214] dark:text-[#F3F4F6] tracking-tight flex items-center gap-2">
             <Package className="w-5 h-5 text-[#5A6068] dark:text-[#9198A4]" aria-hidden="true" />
-            <span>Placed Orders ({orders.length})</span>
+            <span>Orders &amp; Fulfillment Pipeline ({orders.length})</span>
           </h2>
           {orders.length > 0 && (
             <button
@@ -107,78 +151,251 @@ export function OrdersAndAccountView({
           )}
         </div>
 
-        {orders.length === 0 ? (
+        {/* Stage Filter Strip */}
+        {orders.length > 0 && (
+          <div className="flex items-center gap-5 overflow-x-auto border-b border-[#D5D7D2] dark:border-[#252932] text-xs">
+            {(
+              [
+                ['all', 'All'],
+                ['pending', 'Pending'],
+                ['confirmed', 'Confirmed'],
+                ['packed', 'Packed'],
+                ['dispatched', 'Dispatched'],
+                ['delivered', 'Delivered'],
+                ['cancelled', 'Cancelled'],
+              ] as const
+            ).map(([stageId, label]) => {
+              const count =
+                stageId === 'all'
+                  ? orders.length
+                  : orders.filter((o) => o.status === stageId).length;
+              const active = statusFilter === stageId;
+              return (
+                <button
+                  key={stageId}
+                  type="button"
+                  onClick={() => setStatusFilter(stageId)}
+                  className={`pb-2.5 border-b-2 inline-flex items-baseline gap-1.5 whitespace-nowrap transition-colors ${
+                    active
+                      ? 'border-[#F2541B] text-[#101214] dark:text-[#F3F4F6] font-semibold'
+                      : 'border-transparent text-[#5A6068] dark:text-[#9198A4] hover:text-[#101214] dark:hover:text-[#F3F4F6]'
+                  }`}
+                >
+                  <span>{label}</span>
+                  <span className="font-mono text-[11px] opacity-70">{count}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {filteredOrders.length === 0 ? (
           <div className="bg-white dark:bg-[#111317] border border-[#D5D7D2] dark:border-[#252932] rounded-[2px] p-10 text-center text-sm text-[#5A6068] dark:text-[#9198A4]">
-            No orders placed yet. Add components to your cart and complete checkout to generate an order confirmation.
+            {orders.length === 0
+              ? 'No orders placed yet. Add components to your cart and complete checkout to test fulfillment stages and printable PDF invoices.'
+              : 'No orders currently in this fulfillment stage.'}
           </div>
         ) : (
           <div className="divide-y divide-[#D5D7D2] dark:divide-[#252932] border border-[#D5D7D2] dark:border-[#252932] rounded-[2px] bg-white dark:bg-[#111317]">
-            {orders.map((order) => (
-              <article key={order.id} className="p-5 sm:p-6 space-y-4">
-                <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#EAEAE6] dark:border-[#20242C] pb-4">
-                  <div className="space-y-1">
-                    <div className="text-sm font-mono font-bold text-[#101214] dark:text-[#F3F4F6]">
-                      {order.orderNumber}
-                    </div>
-                    <div className="text-xs text-[#5A6068] dark:text-[#9198A4]">
-                      {order.createdAtIso.slice(0, 10)} · {order.customerName} ·{' '}
-                      <span className="font-mono">{order.phone}</span> ·{' '}
-                      {order.deliveryZone === 'dhaka' ? 'Dhaka Metro' : 'Outside Dhaka'}
-                    </div>
-                  </div>
-                  <div className="text-right space-y-1">
-                    <div className="text-base font-mono font-bold tabular-nums text-[#101214] dark:text-[#F3F4F6]">
-                      {formatBdt(order.grandTotal)}
-                    </div>
-                    <div className="text-xs font-mono font-semibold text-[#C93E0E] dark:text-[#FF6428]">
-                      Status: {order.status}
-                    </div>
-                  </div>
-                </div>
+            {filteredOrders.map((order) => {
+              const stageIdx =
+                order.status === 'cancelled'
+                  ? -1
+                  : STAGE_ORDER.indexOf(order.status as Exclude<OrderStatus, 'cancelled'>);
+              const nextStage =
+                stageIdx >= 0 && stageIdx < STAGE_ORDER.length - 1
+                  ? STAGE_ORDER[stageIdx + 1]
+                  : null;
+              const trackingDraft = trackingDrafts[order.id] ?? order.trackingCode ?? '';
 
-                <div className="space-y-1.5 text-sm">
-                  {order.items.map((item) => (
+              return (
+                <article
+                  key={order.id}
+                  data-testid={`order-card-${order.orderNumber}`}
+                  className="p-5 sm:p-6 space-y-5"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#EAEAE6] dark:border-[#20242C] pb-4">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <span className="text-sm font-mono font-bold text-[#101214] dark:text-[#F3F4F6]">
+                          {order.orderNumber}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-[2px] font-mono text-[11px] font-semibold uppercase ${
+                            order.status === 'cancelled'
+                              ? 'bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-400 border border-red-200 dark:border-red-900/50'
+                              : order.status === 'delivered'
+                                ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-900/50'
+                                : 'bg-[#FBF6F3] dark:bg-[#211712] text-[#C93E0E] dark:text-[#FF6428] border border-[#E8C5B3] dark:border-[#573321]'
+                          }`}
+                        >
+                          {order.status}
+                        </span>
+                        {order.promoCode && (
+                          <span className="px-2 py-0.5 rounded-[2px] bg-[#F2F2EF] dark:bg-[#181B20] border border-[#D5D7D2] dark:border-[#2E3440] font-mono text-[11px] text-[#101214] dark:text-[#D5DAE3]">
+                            Promo: {order.promoCode}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs text-[#5A6068] dark:text-[#9198A4]">
+                        {order.createdAtIso.slice(0, 10)} · {order.customerName} ·{' '}
+                        <span className="font-mono">{order.phone}</span> ·{' '}
+                        {order.deliveryZone === 'dhaka' ? 'Dhaka Metro' : 'Outside Dhaka'}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-3">
+                      <div className="text-right">
+                        <div className="text-base font-mono font-bold tabular-nums text-[#101214] dark:text-[#F3F4F6]">
+                          {formatBdt(order.grandTotal)}
+                        </div>
+                        {order.trackingCode && (
+                          <div className="text-[11px] font-mono text-[#C93E0E] dark:text-[#FF6428]">
+                            TRK: {order.trackingCode}
+                          </div>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        data-testid={`invoice-btn-${order.orderNumber}`}
+                        onClick={() => onOpenInvoice(order)}
+                        className="h-9 px-3.5 rounded-[2px] bg-[#101214] dark:bg-[#F3F4F6] text-white dark:text-[#101214] text-xs font-bold hover:bg-[#F2541B] dark:hover:bg-[#FF6428] hover:text-[#101214] inline-flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        <FileText className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Invoice PDF</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* 5-Stage Fulfillment Progress Stepper */}
+                  {order.status !== 'cancelled' && (
                     <div
-                      key={item.productId}
-                      className="flex items-center justify-between text-xs text-[#5A6068] dark:text-[#9198A4]"
+                      className="grid grid-cols-5 gap-px bg-[#D5D7D2] dark:bg-[#252932] border border-[#D5D7D2] dark:border-[#252932] rounded-[2px]"
+                      aria-label="Order fulfillment stages"
                     >
-                      <span>
-                        {item.quantity} ×{' '}
-                        <strong className="text-[#101214] dark:text-[#F3F4F6]">{item.title}</strong>{' '}
-                        <span className="font-mono">({item.sku})</span>
-                      </span>
-                      <span className="font-mono tabular-nums text-[#101214] dark:text-[#F3F4F6]">
-                        {formatBdt(item.lineTotal)}
-                      </span>
+                      {FULFILLMENT_STAGES.map((stage, idx) => {
+                        const completed = idx <= stageIdx;
+                        const isCurrent = idx === stageIdx;
+                        return (
+                          <div
+                            key={stage.id}
+                            className={`px-2.5 py-2 text-[11px] flex items-center gap-1.5 ${
+                              isCurrent
+                                ? 'bg-[#101214] dark:bg-[#F2541B] text-white dark:text-[#101214] font-bold'
+                                : completed
+                                  ? 'bg-[#FBF6F3] dark:bg-[#211712] text-[#C93E0E] dark:text-[#FF6428] font-semibold'
+                                  : 'bg-[#FAFAF8] dark:bg-[#14171C] text-[#5A6068] dark:text-[#9198A4]'
+                            }`}
+                          >
+                            {completed ? (
+                              <CheckCircle2 className="w-3 h-3 shrink-0" aria-hidden="true" />
+                            ) : (
+                              <span className="font-mono text-[10px]">0{idx + 1}</span>
+                            )}
+                            <span className="truncate">{stage.shortLabel}</span>
+                          </div>
+                        );
+                      })}
                     </div>
-                  ))}
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#EAEAE6] dark:border-[#20242C] text-xs text-[#5A6068] dark:text-[#9198A4]">
-                  <span>
-                    Ship to: {order.address} · Payment: {order.paymentMethod.toUpperCase()}
-                  </span>
-                  {order.status === 'pending' && (
-                    <button
-                      type="button"
-                      disabled={cancellingId === order.id}
-                      onClick={async () => {
-                        setCancellingId(order.id);
-                        try {
-                          await onCancelOrder(order.id);
-                        } finally {
-                          setCancellingId(null);
-                        }
-                      }}
-                      className="text-red-700 dark:text-red-400 hover:underline font-semibold inline-flex items-center gap-1 whitespace-nowrap"
-                    >
-                      <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>{cancellingId === order.id ? 'Cancelling…' : 'Cancel pending order'}</span>
-                    </button>
                   )}
-                </div>
-              </article>
-            ))}
+
+                  {/* Line Items */}
+                  <div className="space-y-1.5 text-sm">
+                    {order.items.map((item) => (
+                      <div
+                        key={item.productId}
+                        className="flex items-center justify-between text-xs text-[#5A6068] dark:text-[#9198A4]"
+                      >
+                        <span>
+                          {item.quantity} ×{' '}
+                          <strong className="text-[#101214] dark:text-[#F3F4F6]">{item.title}</strong>{' '}
+                          <span className="font-mono">({item.sku})</span>
+                          {item.bulkDiscountPct ? (
+                            <span className="ml-1.5 font-mono text-emerald-700 dark:text-emerald-400">
+                              −{item.bulkDiscountPct}% bulk
+                            </span>
+                          ) : null}
+                        </span>
+                        <span className="font-mono tabular-nums text-[#101214] dark:text-[#F3F4F6]">
+                          {formatBdt(item.lineTotal)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Warehouse Ops Fulfillment Bar */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#EAEAE6] dark:border-[#20242C] text-xs">
+                    <span className="text-[#5A6068] dark:text-[#9198A4]">
+                      Ship to: {order.address} · Payment: {order.paymentMethod.toUpperCase()}
+                      {order.paymentRef ? ` (${order.paymentRef})` : ''}
+                    </span>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {canManageFulfillment && order.status !== 'cancelled' && (
+                        <>
+                          <div className="inline-flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              aria-label={`Courier tracking code for ${order.orderNumber}`}
+                              placeholder="Courier tracking ID"
+                              value={trackingDraft}
+                              onChange={(e) =>
+                                setTrackingDrafts((prev) => ({
+                                  ...prev,
+                                  [order.id]: e.target.value,
+                                }))
+                              }
+                              className="h-8 w-44 px-2.5 rounded-[2px] bg-[#FAFAF8] dark:bg-[#181B20] border border-[#B8BCB5] dark:border-[#363C47] font-mono text-[11px] text-[#101214] dark:text-[#F3F4F6]"
+                            />
+                            {nextStage && (
+                              <button
+                                type="button"
+                                disabled={busyOrderId === order.id}
+                                data-testid={`advance-order-${order.orderNumber}`}
+                                onClick={() =>
+                                  void handleStageAdvance(
+                                    order,
+                                    nextStage,
+                                    trackingDraft.trim() || undefined
+                                  )
+                                }
+                                className="h-8 px-3 rounded-[2px] bg-[#F2541B] text-[#101214] text-xs font-bold hover:bg-[#FF6428] inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+                              >
+                                <Truck className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>
+                                  {busyOrderId === order.id
+                                    ? 'Updating…'
+                                    : `Mark ${nextStage}`}
+                                </span>
+                              </button>
+                            )}
+                          </div>
+                        </>
+                      )}
+
+                      {order.status === 'pending' && (
+                        <button
+                          type="button"
+                          disabled={busyOrderId === order.id}
+                          onClick={async () => {
+                            setBusyOrderId(order.id);
+                            try {
+                              await onCancelOrder(order.id);
+                            } finally {
+                              setBusyOrderId(null);
+                            }
+                          }}
+                          className="h-8 px-2.5 text-red-700 dark:text-red-400 hover:underline font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+                        >
+                          <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Cancel</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
           </div>
         )}
       </section>
@@ -206,7 +423,9 @@ export function OrdersAndAccountView({
                     <div className="text-sm font-semibold text-[#101214] dark:text-[#F3F4F6] hover:text-[#C93E0E] dark:hover:text-[#FF6428] truncate">
                       {item.title}
                     </div>
-                    <div className="text-xs font-mono text-[#5A6068] dark:text-[#9198A4]">{item.sku}</div>
+                    <div className="text-xs font-mono text-[#5A6068] dark:text-[#9198A4]">
+                      {item.sku} · Stock {item.stockCount}
+                    </div>
                   </button>
                   <span className="text-sm font-mono font-bold tabular-nums text-[#101214] dark:text-[#F3F4F6] shrink-0">
                     {formatBdt(item.p)}
@@ -304,7 +523,7 @@ export function OrdersAndAccountView({
           <div className="grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-[#D5D7D2] dark:divide-[#252932] text-sm text-[#5A6068] dark:text-[#9198A4] leading-relaxed">
             <div className="p-6 sm:p-8">
               <h3 className="font-bold text-[#101214] dark:text-[#F3F4F6] mb-1.5">
-                Delivery & Cash on Delivery
+                Delivery &amp; Cash on Delivery
               </h3>
               <p>Typically 1–3 business days inside Dhaka Metro (৳70) and 3–5 days nationwide (৳130). Free standard shipping over ৳3,000.</p>
             </div>
@@ -316,9 +535,9 @@ export function OrdersAndAccountView({
             </div>
             <div className="p-6 sm:p-8">
               <h3 className="font-bold text-[#101214] dark:text-[#F3F4F6] mb-1.5">
-                University & Lab Quotes
+                University &amp; Lab Quotes
               </h3>
-              <p>Need formal quotations for university robotics labs or senior capstones? Export your BOM directly to Google Sheets from the Cart or Project Planner.</p>
+              <p>Need formal quotations for university robotics labs or senior capstones? Export your BOM to Google Sheets or print a commercial PDF invoice from any order.</p>
             </div>
           </div>
         )}

@@ -219,6 +219,10 @@ export async function saveUserAccountState(
   }
 }
 
+export function isStoreAdminUser(user: User | null): boolean {
+  return Boolean(user && user.emailVerified && user.email === 'hopetheorylabs@gmail.com');
+}
+
 export async function createPersistedOrder(order: StoreOrder): Promise<void> {
   const path = `orders/${order.id}`;
   try {
@@ -235,6 +239,15 @@ export async function createPersistedOrder(order: StoreOrder): Promise<void> {
       grandTotal: order.grandTotal,
       status: 'pending',
       items: order.items.slice(0, 50),
+      ...(order.promoCode ? { promoCode: order.promoCode.slice(0, 32) } : {}),
+      ...(typeof order.discountAmount === 'number' && order.discountAmount > 0
+        ? { discountAmount: Math.round(order.discountAmount) }
+        : {}),
+      ...(typeof order.bulkSavings === 'number' && order.bulkSavings > 0
+        ? { bulkSavings: Math.round(order.bulkSavings) }
+        : {}),
+      ...(order.paymentRef ? { paymentRef: order.paymentRef.slice(0, 64) } : {}),
+      ...(order.trackingCode ? { trackingCode: order.trackingCode.slice(0, 64) } : {}),
       ...(order.notes ? { notes: order.notes.slice(0, 400) } : {}),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -242,6 +255,33 @@ export async function createPersistedOrder(order: StoreOrder): Promise<void> {
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
+}
+
+function mapOrderDoc(docSnap: { id: string; data: () => Record<string, any> }, fallbackUid: string): StoreOrder {
+  const d = docSnap.data();
+  const createdTs = d.createdAt?.toDate ? d.createdAt.toDate().toISOString() : new Date().toISOString();
+  return {
+    id: docSnap.id,
+    orderNumber: String(d.orderNumber || docSnap.id),
+    ownerId: String(d.ownerId || fallbackUid),
+    customerName: String(d.customerName || ''),
+    phone: String(d.phone || ''),
+    address: String(d.address || ''),
+    deliveryZone: d.deliveryZone === 'outside' ? 'outside' : 'dhaka',
+    paymentMethod: d.paymentMethod === 'bkash' || d.paymentMethod === 'nagad' ? d.paymentMethod : 'cod',
+    paymentRef: typeof d.paymentRef === 'string' ? d.paymentRef : undefined,
+    promoCode: typeof d.promoCode === 'string' ? d.promoCode : undefined,
+    discountAmount: typeof d.discountAmount === 'number' ? d.discountAmount : undefined,
+    bulkSavings: typeof d.bulkSavings === 'number' ? d.bulkSavings : undefined,
+    trackingCode: typeof d.trackingCode === 'string' ? d.trackingCode : undefined,
+    itemsSubtotal: Number(d.itemsSubtotal || 0),
+    deliveryFee: Number(d.deliveryFee || 0),
+    grandTotal: Number(d.grandTotal || 0),
+    status: (d.status as OrderStatus) || 'pending',
+    items: Array.isArray(d.items) ? d.items : [],
+    notes: typeof d.notes === 'string' ? d.notes : undefined,
+    createdAtIso: createdTs,
+  };
 }
 
 export async function fetchUserOrders(uid: string): Promise<StoreOrder[]> {
@@ -254,56 +294,13 @@ export async function fetchUserOrders(uid: string): Promise<StoreOrder[]> {
       limit(30)
     );
     const snapshot = await getDocs(q);
-    return snapshot.docs.map((docSnap) => {
-      const d = docSnap.data();
-      const createdTs = d.createdAt?.toDate ? d.createdAt.toDate().toISOString() : new Date().toISOString();
-      return {
-        id: docSnap.id,
-        orderNumber: String(d.orderNumber || docSnap.id),
-        ownerId: String(d.ownerId || uid),
-        customerName: String(d.customerName || ''),
-        phone: String(d.phone || ''),
-        address: String(d.address || ''),
-        deliveryZone: d.deliveryZone === 'outside' ? 'outside' : 'dhaka',
-        paymentMethod: d.paymentMethod === 'bkash' || d.paymentMethod === 'nagad' ? d.paymentMethod : 'cod',
-        itemsSubtotal: Number(d.itemsSubtotal || 0),
-        deliveryFee: Number(d.deliveryFee || 0),
-        grandTotal: Number(d.grandTotal || 0),
-        status: (d.status as OrderStatus) || 'pending',
-        items: Array.isArray(d.items) ? d.items : [],
-        notes: typeof d.notes === 'string' ? d.notes : undefined,
-        createdAtIso: createdTs,
-      };
-    });
-  } catch (error) {
-    // Fallback query without composite index if orderBy+where index is still warming
+    return snapshot.docs.map((docSnap) => mapOrderDoc(docSnap, uid));
+  } catch {
     try {
       const fallbackQ = query(collection(db, 'orders'), where('ownerId', '==', uid), limit(30));
       const snapshot = await getDocs(fallbackQ);
       return snapshot.docs
-        .map((docSnap) => {
-          const d = docSnap.data();
-          const createdTs = d.createdAt?.toDate ? d.createdAt.toDate().toISOString() : new Date().toISOString();
-          return {
-            id: docSnap.id,
-            orderNumber: String(d.orderNumber || docSnap.id),
-            ownerId: String(d.ownerId || uid),
-            customerName: String(d.customerName || ''),
-            phone: String(d.phone || ''),
-            address: String(d.address || ''),
-            deliveryZone: (d.deliveryZone === 'outside' ? 'outside' : 'dhaka') as 'dhaka' | 'outside',
-            paymentMethod: (d.paymentMethod === 'bkash' || d.paymentMethod === 'nagad'
-              ? d.paymentMethod
-              : 'cod') as 'cod' | 'bkash' | 'nagad',
-            itemsSubtotal: Number(d.itemsSubtotal || 0),
-            deliveryFee: Number(d.deliveryFee || 0),
-            grandTotal: Number(d.grandTotal || 0),
-            status: (d.status as OrderStatus) || 'pending',
-            items: Array.isArray(d.items) ? d.items : [],
-            notes: typeof d.notes === 'string' ? d.notes : undefined,
-            createdAtIso: createdTs,
-          };
-        })
+        .map((docSnap) => mapOrderDoc(docSnap, uid))
         .sort((a, b) => b.createdAtIso.localeCompare(a.createdAtIso));
     } catch (innerError) {
       handleFirestoreError(innerError, OperationType.LIST, path);
@@ -320,6 +317,77 @@ export async function cancelPendingOrder(orderId: string): Promise<void> {
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateOrderFulfillmentStatus(
+  orderId: string,
+  status: OrderStatus,
+  trackingCode?: string
+): Promise<void> {
+  const path = `orders/${orderId}`;
+  try {
+    const payload: Record<string, unknown> = {
+      status,
+      updatedAt: serverTimestamp(),
+    };
+    if (typeof trackingCode === 'string' && trackingCode.trim().length > 0) {
+      payload.trackingCode = trackingCode.trim().slice(0, 64);
+    }
+    await updateDoc(doc(db, 'orders', orderId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function fetchInventoryStockMap(): Promise<Record<string, number>> {
+  const path = 'inventory';
+  try {
+    const q = query(collection(db, 'inventory'), where('stockCount', '>=', 0), limit(100));
+    const snapshot = await getDocs(q);
+    const result: Record<string, number> = {};
+    for (const docSnap of snapshot.docs) {
+      const d = docSnap.data();
+      if (typeof d.sku === 'string' && typeof d.stockCount === 'number' && d.stockCount >= 0) {
+        result[d.sku] = Math.round(d.stockCount);
+      }
+    }
+    return result;
+  } catch (error) {
+    console.warn('Unable to load Firestore live inventory overrides, using catalog defaults:', error);
+    return {};
+  }
+}
+
+export async function upsertInventoryStock(
+  uid: string,
+  sku: string,
+  productId: number,
+  stockCount: number
+): Promise<void> {
+  const cleanSku = sku.trim().toUpperCase();
+  const clamped = Math.max(0, Math.min(99999, Math.round(stockCount)));
+  const path = `inventory/${cleanSku}`;
+  try {
+    const ref = doc(db, 'inventory', cleanSku);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        sku: cleanSku,
+        productId: Math.max(1, Math.round(productId)),
+        stockCount: clamped,
+        updatedBy: uid,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        stockCount: clamped,
+        updatedBy: uid,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 

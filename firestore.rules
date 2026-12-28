@@ -71,7 +71,8 @@ service cloud.firestore {
       data.keys().hasOnly([
         'ownerId', 'orderNumber', 'customerName', 'phone', 'address',
         'deliveryZone', 'paymentMethod', 'itemsSubtotal', 'deliveryFee',
-        'grandTotal', 'status', 'items', 'notes', 'createdAt', 'updatedAt'
+        'grandTotal', 'status', 'items', 'promoCode', 'discountAmount',
+        'bulkSavings', 'paymentRef', 'trackingCode', 'notes', 'createdAt', 'updatedAt'
       ]) &&
       data.ownerId is string && isValidId(data.ownerId) &&
       data.orderNumber is string && data.orderNumber.size() >= 8 && data.orderNumber.size() <= 32 &&
@@ -84,9 +85,14 @@ service cloud.firestore {
       data.itemsSubtotal is number && data.itemsSubtotal >= 0 && data.itemsSubtotal <= 10000000 &&
       data.deliveryFee is number && data.deliveryFee >= 0 && data.deliveryFee <= 100000 &&
       data.grandTotal is number && data.grandTotal >= 0 && data.grandTotal <= 10100000 &&
-      data.status in ['pending', 'confirmed', 'dispatched', 'delivered', 'cancelled'] &&
+      data.status in ['pending', 'confirmed', 'packed', 'dispatched', 'delivered', 'cancelled'] &&
       data.items is list && data.items.size() >= 1 && data.items.size() <= 50 &&
       data.items[0] is map &&
+      (!('promoCode' in data) || (data.promoCode is string && data.promoCode.size() <= 32)) &&
+      (!('discountAmount' in data) || (data.discountAmount is number && data.discountAmount >= 0 && data.discountAmount <= 10000000)) &&
+      (!('bulkSavings' in data) || (data.bulkSavings is number && data.bulkSavings >= 0 && data.bulkSavings <= 10000000)) &&
+      (!('paymentRef' in data) || (data.paymentRef is string && data.paymentRef.size() <= 64)) &&
+      (!('trackingCode' in data) || (data.trackingCode is string && data.trackingCode.size() <= 64)) &&
       (!('notes' in data) || (data.notes is string && data.notes.size() <= 400)) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
@@ -109,6 +115,22 @@ service cloud.firestore {
       (!('notes' in data) || (data.notes is string && data.notes.size() <= 600)) &&
       (!('sheetUrl' in data) || (data.sheetUrl is string && data.sheetUrl.size() <= 300)) &&
       data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: InventoryStock
+    function isValidInventoryStock(data, sku) {
+      return data.keys().hasAll([
+        'sku', 'productId', 'stockCount', 'updatedBy', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'sku', 'productId', 'stockCount', 'updatedBy', 'updatedAt'
+      ]) &&
+      data.sku is string && data.sku == sku && data.sku.size() >= 3 && data.sku.size() <= 32 &&
+      data.sku.matches('^[A-Z0-9\\-]+$') &&
+      data.productId is int && data.productId >= 1 && data.productId <= 99999 &&
+      data.stockCount is int && data.stockCount >= 0 && data.stockCount <= 99999 &&
+      data.updatedBy is string && data.updatedBy == request.auth.uid && isValidId(data.updatedBy) &&
       data.updatedAt is timestamp;
     }
 
@@ -140,7 +162,7 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(userId);
     }
 
-    // /orders/{orderId}: Customer orders with strict owner scoping and terminal state lock
+    // /orders/{orderId}: Customer orders with strict owner scoping, fulfillment pipeline, and terminal state lock
     match /orders/{orderId} {
       allow get: if isSignedIn() && isValidId(orderId) && (
         existing().ownerId == request.auth.uid || isAdmin()
@@ -206,6 +228,32 @@ service cloud.firestore {
       allow delete: if isEmailVerified() && isValidId(bomId) && (
         existing().ownerId == request.auth.uid || isAdmin()
       );
+    }
+
+    // /inventory/{sku}: Live warehouse stock levels (public catalog read, admin restock, verified checkout decrement)
+    match /inventory/{sku} {
+      allow get: if isValidId(sku);
+      allow list: if resource.data.stockCount >= 0;
+      allow create: if isEmailVerified() &&
+        isValidId(sku) &&
+        isValidInventoryStock(incoming(), sku) &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isEmailVerified() &&
+        isValidId(sku) &&
+        isValidInventoryStock(incoming(), sku) &&
+        incoming().sku == existing().sku &&
+        incoming().productId == existing().productId &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['stockCount', 'updatedBy', 'updatedAt']) &&
+            incoming().stockCount < existing().stockCount &&
+            incoming().stockCount >= 0
+          )
+        );
+      allow delete: if isAdmin() && isValidId(sku);
     }
 
     // /admins/{adminId}: Read-only RBAC lookup table

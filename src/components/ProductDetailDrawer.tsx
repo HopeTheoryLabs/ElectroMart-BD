@@ -1,43 +1,61 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Camera,
   ExternalLink,
   HardDrive,
   Heart,
+  Layers,
+  PackageCheck,
   Plus,
+  Scale,
   ShieldAlert,
   X,
 } from 'lucide-react';
 import type { ProductItem } from '../data/catalog';
 import { formatBdt, formatBdtBangla } from '../utils/commerce';
+import { getCompatibleProducts } from '../utils/recommendations';
 import { ProductVisual } from './ProductVisual';
 import { SkuQrPanel } from './SkuQrPanel';
 
 interface ProductDetailDrawerProps {
   productId: number | null;
+  allProducts: ProductItem[];
   productLookup: Record<number, ProductItem>;
   driveProductImages: Record<number, string>;
   shortlist: Set<number>;
+  compareIds: Set<number>;
   onClose: () => void;
+  onSelectProduct: (productId: number) => void;
   onAddToCart: (productId: number) => void;
+  onQuickAddKeepOpen: (productId: number) => void;
   onToggleShortlist: (productId: number) => void;
+  onToggleCompare: (productId: number) => void;
+  onAdjustStock: (product: ProductItem, nextStock: number) => Promise<void>;
   onOpenStudioForProduct: (product: ProductItem) => void;
   onAssignDriveImageForProduct: (productId: number) => void;
 }
 
 export function ProductDetailDrawer({
   productId,
+  allProducts,
   productLookup,
   driveProductImages,
   shortlist,
+  compareIds,
   onClose,
+  onSelectProduct,
   onAddToCart,
+  onQuickAddKeepOpen,
   onToggleShortlist,
+  onToggleCompare,
+  onAdjustStock,
   onOpenStudioForProduct,
   onAssignDriveImageForProduct,
 }: ProductDetailDrawerProps) {
   const [withUno, setWithUno] = useState(false);
+  const [stockDraft, setStockDraft] = useState('');
+  const [savingStock, setSavingStock] = useState(false);
 
   useEffect(() => {
     if (productId === 49 || productId === 50) {
@@ -47,28 +65,62 @@ export function ProductDetailDrawer({
     }
   }, [productId]);
 
-  if (productId === null) return null;
+  useEffect(() => {
+    if (productId === null) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [productId, onClose]);
 
   const isRobotKit = productId === 48 || productId === 49;
   const isRfidKit = productId === 47 || productId === 50;
   const hasUnoToggle = isRobotKit || isRfidKit;
 
-  const resolvedId = isRobotKit
-    ? withUno
-      ? 49
-      : 48
-    : isRfidKit
-      ? withUno
-        ? 50
-        : 47
-      : productId;
+  const resolvedId =
+    productId === null
+      ? null
+      : isRobotKit
+        ? withUno
+          ? 49
+          : 48
+        : isRfidKit
+          ? withUno
+            ? 50
+            : 47
+          : productId;
 
-  const product = productLookup[resolvedId];
-  if (!product) return null;
+  const product = resolvedId !== null ? productLookup[resolvedId] : undefined;
+
+  useEffect(() => {
+    if (product) {
+      setStockDraft(String(product.stockCount));
+    }
+  }, [product]);
+
+  const compatibleSuggestions = useMemo(
+    () => (product ? getCompatibleProducts(product, allProducts, 3) : []),
+    [product, allProducts]
+  );
+
+  if (productId === null || !product) return null;
 
   const baseId = product.baseId ?? product.i;
   const isSaved = shortlist.has(baseId);
+  const isCompared = compareIds.has(baseId);
   const driveImg = driveProductImages[product.i] || driveProductImages[baseId];
+
+  const handleStockAdjust = async (nextCount: number) => {
+    const clamped = Math.max(0, Math.min(99999, Math.round(nextCount)));
+    setSavingStock(true);
+    try {
+      await onAdjustStock(product, clamped);
+      setStockDraft(String(clamped));
+    } finally {
+      setSavingStock(false);
+    }
+  };
 
   return (
     <div
@@ -84,6 +136,20 @@ export function ProductDetailDrawer({
             {product.sku} · {product.group}
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onToggleCompare(baseId)}
+              aria-label={isCompared ? `Remove ${product.title} from comparison` : `Compare ${product.title}`}
+              aria-pressed={isCompared}
+              title={isCompared ? 'Pinned for comparison' : 'Pin to compare'}
+              className={`w-8 h-8 rounded-[2px] border flex items-center justify-center transition-colors ${
+                isCompared
+                  ? 'bg-[#101214] dark:bg-[#F2541B] border-[#101214] dark:border-[#F2541B] text-[#FF6428] dark:text-[#101214]'
+                  : 'border-[#D5D7D2] dark:border-[#2E3440] text-[#5A6068] dark:text-[#9198A4] hover:border-[#101214] dark:hover:border-[#555E6E]'
+              }`}
+            >
+              <Scale className="w-4 h-4" />
+            </button>
             <button
               type="button"
               onClick={() => onToggleShortlist(baseId)}
@@ -124,12 +190,29 @@ export function ProductDetailDrawer({
                 <span className="text-2xl font-bold font-mono tabular-nums text-[#101214] dark:text-[#F3F4F6]">
                   {formatBdt(product.p)}
                 </span>
-                <span className="text-xs font-mono text-[#5A6068] dark:text-[#9198A4]">
+                <span
+                  data-testid="pdp-live-stock"
+                  className={`text-xs font-mono ${
+                    product.stockCount === 0
+                      ? 'text-red-600 dark:text-red-400 font-semibold'
+                      : 'text-[#5A6068] dark:text-[#9198A4]'
+                  }`}
+                >
                   {product.safetyBlocked
                     ? 'Safety review required'
-                    : `In stock (${product.stockCount}) · Dhaka dispatch`}
+                    : product.stockCount === 0
+                      ? 'Out of stock · Restock required'
+                      : `In stock (${product.stockCount}) · Dhaka dispatch`}
                 </span>
               </div>
+              {!product.safetyBlocked && (
+                <div className="mt-2 text-[11px] font-mono text-[#5A6068] dark:text-[#9198A4] flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span className="text-[#C93E0E] dark:text-[#FF6428] font-semibold">Bulk tiers:</span>
+                  <span>5+ units {formatBdt(Math.round(product.p * 0.95))} (−5%)</span>
+                  <span aria-hidden="true">·</span>
+                  <span>10+ units {formatBdt(Math.round(product.p * 0.9))} (−10%)</span>
+                </div>
+              )}
             </div>
 
             {hasUnoToggle && (
@@ -210,11 +293,16 @@ export function ProductDetailDrawer({
               ) : (
                 <button
                   type="button"
+                  disabled={product.stockCount <= 0}
                   onClick={() => onAddToCart(product.i)}
-                  className="flex-1 h-11 px-5 rounded-[2px] bg-[#F2541B] text-[#101214] text-sm font-bold hover:bg-[#FF6428] transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap"
+                  className="flex-1 h-11 px-5 rounded-[2px] bg-[#F2541B] text-[#101214] text-sm font-bold hover:bg-[#FF6428] transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap disabled:opacity-40"
                 >
                   <Plus className="w-4 h-4" aria-hidden="true" />
-                  <span>Add to cart · {formatBdt(product.p)}</span>
+                  <span>
+                    {product.stockCount <= 0
+                      ? 'Out of stock'
+                      : `Add to cart · ${formatBdt(product.p)}`}
+                  </span>
                 </button>
               )}
               <button
@@ -245,6 +333,55 @@ export function ProductDetailDrawer({
           <div className="border-t border-[#D5D7D2] dark:border-[#252932] pt-5 space-y-5">
             <SkuQrPanel product={product} />
 
+            {/* Live Warehouse Inventory Adjustment */}
+            <section
+              className="border border-[#D5D7D2] dark:border-[#252932] bg-[#FAFAF8] dark:bg-[#14171C] rounded-[2px] p-4 space-y-3"
+              aria-label="Live warehouse inventory control"
+              data-testid="pdp-stock-control"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-xs font-bold text-[#101214] dark:text-[#F3F4F6]">
+                  <PackageCheck className="w-3.5 h-3.5 text-[#C93E0E] dark:text-[#FF6428]" aria-hidden="true" />
+                  <span>Live Inventory Stock</span>
+                </div>
+                <span className="text-[11px] font-mono text-[#5A6068] dark:text-[#9198A4]">
+                  {product.sku} · {product.stockCount} on shelf
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[-5, -1, +1, +5, +10].map((delta) => (
+                  <button
+                    key={delta}
+                    type="button"
+                    disabled={savingStock}
+                    onClick={() => void handleStockAdjust(product.stockCount + delta)}
+                    className="h-8 px-2.5 rounded-[2px] bg-white dark:bg-[#111317] border border-[#B8BCB5] dark:border-[#363C47] font-mono text-xs font-semibold text-[#101214] dark:text-[#F3F4F6] hover:border-[#F2541B] disabled:opacity-50"
+                  >
+                    {delta > 0 ? `+${delta}` : delta}
+                  </button>
+                ))}
+                <div className="flex items-center gap-1.5 ml-auto">
+                  <input
+                    type="number"
+                    min={0}
+                    max={99999}
+                    aria-label="Set exact stock count"
+                    value={stockDraft}
+                    onChange={(e) => setStockDraft(e.target.value)}
+                    className="w-16 h-8 px-2 rounded-[2px] bg-white dark:bg-[#111317] border border-[#B8BCB5] dark:border-[#363C47] font-mono text-xs text-[#101214] dark:text-[#F3F4F6]"
+                  />
+                  <button
+                    type="button"
+                    disabled={savingStock}
+                    onClick={() => void handleStockAdjust(Number(stockDraft || 0))}
+                    className="h-8 px-3 rounded-[2px] bg-[#101214] dark:bg-[#F3F4F6] text-white dark:text-[#101214] text-xs font-semibold hover:bg-[#F2541B] hover:text-[#101214] disabled:opacity-50"
+                  >
+                    {savingStock ? '…' : 'Set'}
+                  </button>
+                </div>
+              </div>
+            </section>
+
             <div>
               <h3 className="text-xs font-mono font-semibold text-[#5A6068] dark:text-[#9198A4] mb-1.5">
                 Package contents
@@ -269,6 +406,58 @@ export function ProductDetailDrawer({
                     </li>
                   ))}
                 </ul>
+              </div>
+            )}
+
+            {/* Compatibility Suggestions ("Pairs Well With") */}
+            {compatibleSuggestions.length > 0 && (
+              <div data-testid="pdp-compatible-parts" className="space-y-2.5">
+                <div className="flex items-center gap-1.5 text-xs font-mono font-semibold text-[#5A6068] dark:text-[#9198A4]">
+                  <Layers className="w-3.5 h-3.5 text-[#C93E0E] dark:text-[#FF6428]" aria-hidden="true" />
+                  <span>Compatible Hardware · Pairs Well With</span>
+                </div>
+                <div className="divide-y divide-[#D5D7D2] dark:divide-[#252932] border border-[#D5D7D2] dark:border-[#252932] rounded-[2px]">
+                  {compatibleSuggestions.map(({ product: paired, reason }) => (
+                    <div
+                      key={paired.i}
+                      className="p-3 flex items-center justify-between gap-3 bg-[#FAFAF8] dark:bg-[#14171C]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onSelectProduct(paired.i)}
+                        className="flex items-center gap-3 min-w-0 flex-1 text-left group"
+                      >
+                        <div className="w-11 h-11 rounded-[2px] bg-white border border-[#D5D7D2] dark:border-[#252932] overflow-hidden shrink-0">
+                          <ProductVisual
+                            product={paired}
+                            driveImageUrl={driveProductImages[paired.i]}
+                            compact
+                          />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-[#101214] dark:text-[#F3F4F6] group-hover:text-[#C93E0E] dark:group-hover:text-[#FF6428] truncate">
+                            {paired.title}
+                          </div>
+                          <div className="text-[11px] text-[#5A6068] dark:text-[#9198A4] truncate">
+                            {reason}
+                          </div>
+                          <div className="text-[11px] font-mono text-[#101214] dark:text-[#D5DAE3] font-semibold mt-0.5">
+                            {paired.sku} · {formatBdt(paired.p)}
+                          </div>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onQuickAddKeepOpen(paired.i)}
+                        aria-label={`Add compatible ${paired.title} to cart`}
+                        className="h-8 px-2.5 rounded-[2px] bg-[#101214] dark:bg-[#F3F4F6] text-white dark:text-[#101214] text-xs font-semibold hover:bg-[#F2541B] hover:text-[#101214] inline-flex items-center gap-1 shrink-0"
+                      >
+                        <Plus className="w-3 h-3" aria-hidden="true" />
+                        <span>Add</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
 

@@ -87,11 +87,29 @@
         },
         "status": {
           "type": "string",
-          "enum": ["pending", "confirmed", "dispatched", "delivered", "cancelled"]
+          "enum": ["pending", "confirmed", "packed", "dispatched", "delivered", "cancelled"]
         },
         "items": {
           "type": "array",
           "description": "Bounded list of ordered line items (1 to 50 entries)."
+        },
+        "promoCode": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "discountAmount": {
+          "type": "number"
+        },
+        "bulkSavings": {
+          "type": "number"
+        },
+        "paymentRef": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "trackingCode": {
+          "type": "string",
+          "maxLength": 64
         },
         "notes": {
           "type": "string",
@@ -168,6 +186,35 @@
       },
       "required": ["ownerId", "title", "projectType", "componentIds", "totalBdt", "createdAt", "updatedAt"]
     },
+    "InventoryStock": {
+      "title": "InventoryStock",
+      "description": "Live warehouse stock override per SKU persisted in Firestore.",
+      "type": "object",
+      "properties": {
+        "sku": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9\\-]+$"
+        },
+        "productId": {
+          "type": "integer"
+        },
+        "stockCount": {
+          "type": "integer"
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["sku", "productId", "stockCount", "updatedBy", "updatedAt"]
+    },
     "AdminMember": {
       "title": "AdminMember",
       "description": "Trusted store administrator document for RBAC.",
@@ -197,6 +244,10 @@
     "/savedBoms/{bomId}": {
       "schema": { "$ref": "#/entities/SavedBom" },
       "description": "User-saved project BOM lists and linked Google Sheets references."
+    },
+    "/inventory/{sku}": {
+      "schema": { "$ref": "#/entities/InventoryStock" },
+      "description": "Live warehouse inventory counts keyed by product SKU."
     },
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/AdminMember" },

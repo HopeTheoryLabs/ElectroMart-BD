@@ -107,3 +107,18 @@ html.dark .gsi-material-button:hover:not(:disabled) {
     scroll-behavior: auto !important;
   }
 }
+
+@media print {
+  header, main, footer {
+    display: none !important;
+  }
+  body, html {
+    background: #ffffff !important;
+    color: #101214 !important;
+  }
+  .invoice-print-root {
+    position: static !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+  }
+}

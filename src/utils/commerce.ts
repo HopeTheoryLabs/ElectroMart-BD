@@ -9,7 +9,20 @@ import {
 export type SortMode = 'featured' | 'price-asc' | 'price-desc' | 'name-asc' | 'name-desc';
 export type DeliveryZone = 'dhaka' | 'outside';
 export type PaymentMethod = 'cod' | 'bkash' | 'nagad';
-export type OrderStatus = 'pending' | 'confirmed' | 'dispatched' | 'delivered' | 'cancelled';
+export type OrderStatus = 'pending' | 'confirmed' | 'packed' | 'dispatched' | 'delivered' | 'cancelled';
+
+export const FULFILLMENT_STAGES: ReadonlyArray<{
+  id: Exclude<OrderStatus, 'cancelled'>;
+  label: string;
+  shortLabel: string;
+  description: string;
+}> = [
+  { id: 'pending', label: 'Order Placed', shortLabel: 'Pending', description: 'Awaiting warehouse confirmation' },
+  { id: 'confirmed', label: 'Confirmed', shortLabel: 'Confirmed', description: 'Stock verified & queued for picking' },
+  { id: 'packed', label: 'Packed', shortLabel: 'Packed', description: 'QR-checked & sealed for courier' },
+  { id: 'dispatched', label: 'Dispatched', shortLabel: 'Dispatched', description: 'Handed to Dhaka / nationwide courier' },
+  { id: 'delivered', label: 'Delivered', shortLabel: 'Delivered', description: 'Received by customer' },
+];
 
 export interface CartMap {
   [productId: number]: number;
@@ -49,6 +62,7 @@ export interface OrderLineItem {
   unitPrice: number;
   quantity: number;
   lineTotal: number;
+  bulkDiscountPct?: number;
 }
 
 export interface StoreOrder {
@@ -64,6 +78,10 @@ export interface StoreOrder {
   deliveryZone: DeliveryZone;
   paymentMethod: PaymentMethod;
   paymentRef?: string;
+  promoCode?: string;
+  discountAmount?: number;
+  bulkSavings?: number;
+  trackingCode?: string;
   itemsSubtotal: number;
   deliveryFee: number;
   grandTotal: number;

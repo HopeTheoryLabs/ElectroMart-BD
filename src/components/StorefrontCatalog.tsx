@@ -5,7 +5,10 @@ import {
   HardDrive,
   Heart,
   Plus,
+  QrCode,
   RotateCcw,
+  Scale,
+  ScanLine,
   Search,
   ShieldAlert,
 } from 'lucide-react';
@@ -25,12 +28,17 @@ import { ProductVisual } from './ProductVisual';
 interface StorefrontCatalogProps {
   products: ProductItem[];
   shortlist: Set<number>;
+  compareIds: Set<number>;
   heroImageOverride?: string;
   driveProductImages: Record<number, string>;
   hasWorkspaceToken: boolean;
   onSelectProduct: (productId: number) => void;
   onQuickAdd: (productId: number) => void;
   onToggleShortlist: (productId: number) => void;
+  onToggleCompare: (productId: number) => void;
+  onOpenCompareModal: () => void;
+  onClearCompare: () => void;
+  onOpenWarehouseTools: (tab: 'scanner' | 'batch', filteredProducts: ProductItem[]) => void;
   onNavigateProjects: () => void;
   onNavigateWorkspace: () => void;
   onNavigateOrders: () => void;
@@ -39,12 +47,17 @@ interface StorefrontCatalogProps {
 export function StorefrontCatalog({
   products,
   shortlist,
+  compareIds,
   heroImageOverride,
   driveProductImages,
   hasWorkspaceToken,
   onSelectProduct,
   onQuickAdd,
   onToggleShortlist,
+  onToggleCompare,
+  onOpenCompareModal,
+  onClearCompare,
+  onOpenWarehouseTools,
   onNavigateProjects,
   onNavigateWorkspace,
   onNavigateOrders,
@@ -212,14 +225,32 @@ export function StorefrontCatalog({
             </h2>
           </div>
 
-          <div className="flex items-center gap-4 text-xs">
+          <div className="flex flex-wrap items-center gap-2.5 text-xs">
+            <button
+              type="button"
+              data-testid="open-sku-scanner-btn"
+              onClick={() => onOpenWarehouseTools('scanner', filtered)}
+              className="h-8 px-3 rounded-[2px] bg-white dark:bg-[#111317] border border-[#B8BCB5] dark:border-[#363C47] text-[#101214] dark:text-[#F3F4F6] hover:border-[#101214] dark:hover:border-[#FF6428] font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+            >
+              <ScanLine className="w-3.5 h-3.5 text-[#C93E0E] dark:text-[#FF6428]" aria-hidden="true" />
+              <span>SKU Scan</span>
+            </button>
+            <button
+              type="button"
+              data-testid="open-batch-qr-btn"
+              onClick={() => onOpenWarehouseTools('batch', filtered)}
+              className="h-8 px-3 rounded-[2px] bg-white dark:bg-[#111317] border border-[#B8BCB5] dark:border-[#363C47] text-[#101214] dark:text-[#F3F4F6] hover:border-[#101214] dark:hover:border-[#FF6428] font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+            >
+              <QrCode className="w-3.5 h-3.5 text-[#C93E0E] dark:text-[#FF6428]" aria-hidden="true" />
+              <span>Batch QR</span>
+            </button>
             <button
               type="button"
               onClick={onNavigateWorkspace}
-              className="text-[#5A6068] dark:text-[#9198A4] hover:text-[#101214] dark:hover:text-[#F3F4F6] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              className="h-8 px-2.5 text-[#5A6068] dark:text-[#9198A4] hover:text-[#101214] dark:hover:text-[#F3F4F6] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
             >
               <HardDrive className="w-3.5 h-3.5 text-[#C93E0E] dark:text-[#FF6428]" aria-hidden="true" />
-              <span>{hasWorkspaceToken ? 'Google Drive connected' : 'Sync Google Drive assets'}</span>
+              <span>{hasWorkspaceToken ? 'Drive connected' : 'Sync Drive'}</span>
             </button>
             {hasActiveFilter && (
               <button
@@ -398,6 +429,7 @@ export function StorefrontCatalog({
                   product={product}
                   driveImageUrl={driveProductImages[product.i]}
                   isSaved={shortlist.has(product.i)}
+                  isCompared={compareIds.has(product.i)}
                   onSelect={() => onSelectProduct(product.i)}
                   onQuickAdd={() =>
                     (product.i >= 46 && product.i <= 50) || product.safetyBlocked
@@ -405,6 +437,7 @@ export function StorefrontCatalog({
                       : onQuickAdd(product.i)
                   }
                   onToggleShortlist={() => onToggleShortlist(product.i)}
+                  onToggleCompare={() => onToggleCompare(product.i)}
                 />
               ))}
             </div>
@@ -492,6 +525,49 @@ export function StorefrontCatalog({
           </div>
         </div>
       </section>
+      {/* Sticky Comparison Tray when 1+ parts pinned */}
+      {compareIds.size > 0 && (
+        <div
+          data-testid="compare-tray"
+          className="sticky bottom-4 z-20 bg-[#101214] dark:bg-[#181B20] text-white border border-[#363C47] rounded-[2px] px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-xl"
+        >
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-mono font-bold text-[#FF6428] inline-flex items-center gap-1.5">
+              <Scale className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Compare ({compareIds.size}/4)</span>
+            </span>
+            {Array.from(compareIds).map((id) => {
+              const p = products.find((item) => item.i === id);
+              if (!p) return null;
+              return (
+                <span
+                  key={id}
+                  className="px-2 py-0.5 rounded-[2px] bg-[#1E222A] border border-[#363C47] font-mono text-[11px] text-[#E5E7EB]"
+                >
+                  {p.sku}
+                </span>
+              );
+            })}
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onClearCompare}
+              className="h-8 px-3 rounded-[2px] border border-[#464E5D] text-xs font-semibold text-[#D5DAE3] hover:text-white"
+            >
+              Clear
+            </button>
+            <button
+              type="button"
+              data-testid="open-compare-matrix-btn"
+              onClick={onOpenCompareModal}
+              className="h-8 px-4 rounded-[2px] bg-[#F2541B] text-[#101214] text-xs font-bold hover:bg-[#FF6428]"
+            >
+              Compare Matrix
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -500,16 +576,20 @@ function ProductCard({
   product,
   driveImageUrl,
   isSaved,
+  isCompared,
   onSelect,
   onQuickAdd,
   onToggleShortlist,
+  onToggleCompare,
 }: {
   product: ProductItem;
   driveImageUrl?: string;
   isSaved: boolean;
+  isCompared: boolean;
   onSelect: () => void;
   onQuickAdd: () => void;
   onToggleShortlist: () => void;
+  onToggleCompare: () => void;
 }) {
   const needsReview = (product.i >= 46 && product.i <= 50) || product.safetyBlocked;
   const hasStudioVisual =
@@ -548,15 +628,31 @@ function ProductCard({
           )}
         </button>
 
-        <button
-          type="button"
-          onClick={onToggleShortlist}
-          aria-label={isSaved ? `Remove ${product.title} from shortlist` : `Save ${product.title} to shortlist`}
-          aria-pressed={isSaved}
-          className="absolute top-2.5 right-2.5 w-8 h-8 rounded-[2px] bg-white/95 dark:bg-[#111317]/95 border border-[#D5D7D2] dark:border-[#2E3440] flex items-center justify-center text-[#5A6068] dark:text-[#9198A4] hover:text-[#101214] dark:hover:text-white hover:border-[#101214] dark:hover:border-[#555E6E] transition-colors"
-        >
-          <Heart className={`w-3.5 h-3.5 ${isSaved ? 'fill-[#F2541B] text-[#F2541B]' : ''}`} />
-        </button>
+        <div className="absolute top-2.5 right-2.5 flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onToggleCompare}
+            aria-label={isCompared ? `Remove ${product.title} from comparison` : `Compare ${product.title}`}
+            aria-pressed={isCompared}
+            title={isCompared ? 'Pinned to compare' : 'Compare specs'}
+            className={`w-8 h-8 rounded-[2px] border flex items-center justify-center transition-colors ${
+              isCompared
+                ? 'bg-[#101214] dark:bg-[#F2541B] border-[#101214] dark:border-[#F2541B] text-[#FF6428] dark:text-[#101214]'
+                : 'bg-white/95 dark:bg-[#111317]/95 border-[#D5D7D2] dark:border-[#2E3440] text-[#5A6068] dark:text-[#9198A4] hover:text-[#101214] dark:hover:text-white hover:border-[#101214] dark:hover:border-[#555E6E]'
+            }`}
+          >
+            <Scale className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={onToggleShortlist}
+            aria-label={isSaved ? `Remove ${product.title} from shortlist` : `Save ${product.title} to shortlist`}
+            aria-pressed={isSaved}
+            className="w-8 h-8 rounded-[2px] bg-white/95 dark:bg-[#111317]/95 border border-[#D5D7D2] dark:border-[#2E3440] flex items-center justify-center text-[#5A6068] dark:text-[#9198A4] hover:text-[#101214] dark:hover:text-white hover:border-[#101214] dark:hover:border-[#555E6E] transition-colors"
+          >
+            <Heart className={`w-3.5 h-3.5 ${isSaved ? 'fill-[#F2541B] text-[#F2541B]' : ''}`} />
+          </button>
+        </div>
       </div>
 
       <div className="p-4 flex-1 flex flex-col justify-between gap-3.5">
@@ -582,11 +678,23 @@ function ProductCard({
               <ShieldAlert className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>Safety review required</span>
             </div>
+          ) : product.stockCount <= 0 ? (
+            <div className="text-xs text-red-700 dark:text-red-400 font-medium">
+              Out of stock · 0
+            </div>
           ) : (
-            <div className="text-xs text-[#5A6068] dark:text-[#9198A4]">
+            <div
+              className={`text-xs ${
+                product.stockCount <= 5
+                  ? 'text-[#C93E0E] dark:text-[#FF6428] font-medium'
+                  : 'text-[#5A6068] dark:text-[#9198A4]'
+              }`}
+            >
               {product.i === 48 || product.i === 47
-                ? 'With or without Uno'
-                : `In stock · ${product.stockCount}`}
+                ? `With or without Uno · ${product.stockCount}`
+                : product.stockCount <= 5
+                  ? `Low stock · ${product.stockCount}`
+                  : `In stock · ${product.stockCount}`}
             </div>
           )}
         </div>
@@ -597,13 +705,14 @@ function ProductCard({
           </span>
           <button
             type="button"
+            disabled={!needsReview && product.stockCount <= 0}
             onClick={onQuickAdd}
             aria-label={
               needsReview
                 ? `Review options for ${product.title}`
                 : `Add ${product.title} to cart`
             }
-            className={`h-8 px-3 rounded-[2px] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+            className={`h-8 px-3 rounded-[2px] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 ${
               needsReview
                 ? 'border border-[#B8BCB5] dark:border-[#363C47] text-[#101214] dark:text-[#F3F4F6] hover:bg-[#101214] dark:hover:bg-[#F3F4F6] hover:text-white dark:hover:text-[#101214]'
                 : 'bg-[#101214] dark:bg-[#F3F4F6] text-white dark:text-[#101214] hover:bg-[#F2541B] dark:hover:bg-[#FF6428] hover:text-[#101214]'

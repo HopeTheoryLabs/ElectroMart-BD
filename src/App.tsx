@@ -8,14 +8,18 @@ import {
   clearWorkspaceAccessToken,
   createPersistedOrder,
   deleteSavedBom,
+  fetchInventoryStockMap,
   fetchSavedBoms,
   fetchUserOrders,
+  isStoreAdminUser,
   loadUserAccountState,
   saveProjectBom,
   saveUserAccountState,
   signInWithGoogleWorkspace,
   signOutAccount,
   subscribeToAuth,
+  updateOrderFulfillmentStatus,
+  upsertInventoryStock,
   type SavedBomRecord,
 } from './lib/firebase';
 import {
@@ -28,7 +32,7 @@ import {
   WorkspaceAuthError,
   type DriveFileItem,
 } from './lib/workspaceApi';
-import type { StoreOrder } from './utils/commerce';
+import type { OrderStatus, StoreOrder } from './utils/commerce';
 import {
   applyThemeToDocument,
   readStoredTheme,
@@ -37,13 +41,16 @@ import {
 } from './utils/theme';
 import { CircuitEMark } from './components/BrandMark';
 import { CartCheckoutDrawer } from './components/CartCheckoutDrawer';
+import { CompareModal } from './components/CompareModal';
 import { ConfirmDialog, type ConfirmDialogConfig } from './components/ConfirmDialog';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { InvoicePreviewModal } from './components/InvoicePreviewModal';
 import { OrdersAndAccountView } from './components/OrdersAndAccountView';
 import { PhotoStudioView } from './components/PhotoStudioView';
 import { ProductDetailDrawer } from './components/ProductDetailDrawer';
 import { ProjectPlannerView } from './components/ProjectPlannerView';
 import { StorefrontCatalog } from './components/StorefrontCatalog';
+import { WarehouseToolsModal, type WarehouseModalTab } from './components/WarehouseToolsModal';
 import { WorkspaceHubView } from './components/WorkspaceHubView';
 
 type ActiveTab = 'catalog' | 'projects' | 'studio' | 'workspace' | 'orders';
@@ -51,6 +58,7 @@ type ActiveTab = 'catalog' | 'projects' | 'studio' | 'workspace' | 'orders';
 const GUEST_SHORTLIST_KEY = 'electromartbd_guest_shortlist_v1';
 const GUEST_ORDERS_KEY = 'electromartbd_guest_orders_v1';
 const GUEST_BOMS_KEY = 'electromartbd_guest_boms_v1';
+const STOCK_OVERRIDES_KEY = 'electromartbd_stock_overrides_v1';
 
 function loadJsonStorage<T>(key: string, fallback: T): T {
   try {
@@ -63,18 +71,55 @@ function loadJsonStorage<T>(key: string, fallback: T): T {
 
 export default function App() {
   const [driveProducts, setDriveProducts] = useState<ProductItem[]>([]);
+  const [stockOverrides, setStockOverrides] = useState<Record<string, number>>(() =>
+    loadJsonStorage<Record<string, number>>(STOCK_OVERRIDES_KEY, {})
+  );
+
+  useEffect(() => {
+    let active = true;
+    void fetchInventoryStockMap().then((remoteStock) => {
+      if (!active || Object.keys(remoteStock).length === 0) return;
+      setStockOverrides((prev) => ({ ...prev, ...remoteStock }));
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STOCK_OVERRIDES_KEY, JSON.stringify(stockOverrides));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [stockOverrides]);
+
+  const applyStockOverride = useCallback(
+    (item: ProductItem): ProductItem => {
+      const override = stockOverrides[item.sku];
+      return typeof override === 'number' ? { ...item, stockCount: override } : item;
+    },
+    [stockOverrides]
+  );
 
   const catalogProducts = useMemo(
-    () => [...BASE_PRODUCTS, ...driveProducts],
-    [driveProducts]
+    () => [...BASE_PRODUCTS, ...driveProducts].map(applyStockOverride),
+    [driveProducts, applyStockOverride]
   );
 
   const productLookup = useMemo<Record<number, ProductItem>>(() => {
     const map: Record<number, ProductItem> = {};
-    for (const p of ALL_PRODUCTS) map[p.i] = p;
-    for (const p of driveProducts) map[p.i] = p;
+    for (const p of ALL_PRODUCTS) map[p.i] = applyStockOverride(p);
+    for (const p of driveProducts) map[p.i] = applyStockOverride(p);
     return map;
-  }, [driveProducts]);
+  }, [driveProducts, applyStockOverride]);
+
+  const handleSetLocalStock = useCallback((sku: string, nextStock: number) => {
+    setStockOverrides((prev) => ({
+      ...prev,
+      [sku]: Math.max(0, Math.min(99999, Math.round(nextStock))),
+    }));
+  }, []);
 
   return (
     <ErrorBoundary>
@@ -85,6 +130,7 @@ export default function App() {
           driveProducts={driveProducts}
           onAddDriveProducts={(items) => setDriveProducts((prev) => [...prev, ...items])}
           onResetDriveProducts={() => setDriveProducts([])}
+          onSetLocalStock={handleSetLocalStock}
         />
       </CartProvider>
     </ErrorBoundary>
@@ -97,6 +143,7 @@ interface StorefrontShellProps {
   driveProducts: ProductItem[];
   onAddDriveProducts: (items: ProductItem[]) => void;
   onResetDriveProducts: () => void;
+  onSetLocalStock: (sku: string, nextStock: number) => void;
 }
 
 function StorefrontShell({
@@ -105,6 +152,7 @@ function StorefrontShell({
   driveProducts,
   onAddDriveProducts,
   onResetDriveProducts,
+  onSetLocalStock,
 }: StorefrontShellProps) {
   const { cart, cartCount, lineItems, addItem, addMultiple, mergeRemoteCart } = useCart();
 
@@ -131,10 +179,16 @@ function StorefrontShell({
   const [driveProductImages, setDriveProductImages] = useState<Record<number, string>>({});
   const [workspaceTargetProductId, setWorkspaceTargetProductId] = useState<number | null>(null);
 
-  // Shortlist, Orders, BOMs
+  // Shortlist, Compare, Orders, BOMs
   const [shortlist, setShortlist] = useState<Set<number>>(
     () => new Set(loadJsonStorage<number[]>(GUEST_SHORTLIST_KEY, []))
   );
+  const [compareIds, setCompareIds] = useState<Set<number>>(() => new Set());
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [warehouseTab, setWarehouseTab] = useState<WarehouseModalTab | null>(null);
+  const [warehouseFiltered, setWarehouseFiltered] = useState<ProductItem[]>([]);
+  const [invoiceOrder, setInvoiceOrder] = useState<StoreOrder | null>(null);
+
   const [orders, setOrders] = useState<StoreOrder[]>(() =>
     loadJsonStorage<StoreOrder[]>(GUEST_ORDERS_KEY, [])
   );
@@ -274,11 +328,56 @@ function StorefrontShell({
     });
   };
 
+  const handleToggleCompare = (productId: number) => {
+    setCompareIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(productId)) {
+        next.delete(productId);
+        return next;
+      }
+      if (next.size >= 4) {
+        showToast('Comparison matrix supports up to 4 components at once.');
+        return prev;
+      }
+      next.add(productId);
+      return next;
+    });
+  };
+
+  const handleAdjustStock = async (product: ProductItem, nextStock: number) => {
+    const clamped = Math.max(0, Math.min(99999, Math.round(nextStock)));
+    onSetLocalStock(product.sku, clamped);
+    if (user && isStoreAdminUser(user)) {
+      try {
+        await upsertInventoryStock(user.uid, product.sku, product.i, clamped);
+        showToast(`${product.sku} stock updated to ${clamped} in Firestore`);
+        return;
+      } catch (err) {
+        console.error('Firestore inventory sync failed:', err);
+      }
+    }
+    showToast(`${product.sku} stock updated to ${clamped}`);
+  };
+
   const handlePlaceOrder = async (order: StoreOrder) => {
     if (user) {
       await createPersistedOrder({ ...order, ownerId: user.uid });
     }
     setOrders((prev) => [order, ...prev]);
+
+    // Decrement live inventory counts for ordered quantities
+    for (const item of order.items) {
+      const product = productLookup[item.productId];
+      if (!product) continue;
+      const nextStock = Math.max(0, product.stockCount - item.quantity);
+      onSetLocalStock(product.sku, nextStock);
+      if (user && isStoreAdminUser(user)) {
+        void upsertInventoryStock(user.uid, product.sku, product.i, nextStock).catch((err) => {
+          console.warn('Deferred stock decrement sync failed:', err);
+        });
+      }
+    }
+
     showToast(`Order ${order.orderNumber} confirmed`);
   };
 
@@ -290,6 +389,28 @@ function StorefrontShell({
       prev.map((o) => (o.id === orderId ? { ...o, status: 'cancelled' } : o))
     );
     showToast('Order cancelled');
+  };
+
+  const handleUpdateOrderStatus = async (
+    orderId: string,
+    status: OrderStatus,
+    trackingCode?: string
+  ) => {
+    if (user && isStoreAdminUser(user)) {
+      await updateOrderFulfillmentStatus(orderId, status, trackingCode);
+    }
+    setOrders((prev) =>
+      prev.map((o) =>
+        o.id === orderId
+          ? {
+              ...o,
+              status,
+              ...(trackingCode ? { trackingCode } : {}),
+            }
+          : o
+      )
+    );
+    showToast(`Order marked ${status}`);
   };
 
   const handleSaveBom = async (
@@ -697,12 +818,20 @@ function StorefrontShell({
           <StorefrontCatalog
             products={catalogProducts}
             shortlist={shortlist}
+            compareIds={compareIds}
             heroImageOverride={driveHeroUrl}
             driveProductImages={driveProductImages}
             hasWorkspaceToken={Boolean(workspaceToken)}
             onSelectProduct={(id) => setSelectedProductId(id)}
             onQuickAdd={handleQuickAdd}
             onToggleShortlist={handleToggleShortlist}
+            onToggleCompare={handleToggleCompare}
+            onOpenCompareModal={() => setCompareOpen(true)}
+            onClearCompare={() => setCompareIds(new Set())}
+            onOpenWarehouseTools={(tab, filtered) => {
+              setWarehouseFiltered(filtered);
+              setWarehouseTab(tab);
+            }}
             onNavigateProjects={() => setActiveTab('projects')}
             onNavigateWorkspace={() => {
               setWorkspaceTargetProductId(null);
@@ -780,12 +909,16 @@ function StorefrontShell({
           <OrdersAndAccountView
             user={user}
             isSigningIn={isSigningIn}
+            canManageFulfillment={!user || isStoreAdminUser(user)}
             orders={orders}
             shortlist={shortlist}
+            productLookup={productLookup}
             savedBoms={savedBoms}
             onSignIn={handleGoogleSignIn}
             onSignOut={() => void handleSignOut()}
             onCancelOrder={handleCancelOrder}
+            onUpdateOrderStatus={handleUpdateOrderStatus}
+            onOpenInvoice={(order) => setInvoiceOrder(order)}
             onSelectProduct={(id) => setSelectedProductId(id)}
             onAddMultipleToCart={handleAddMultipleToCart}
             onDeleteSavedBom={handleDeleteSavedBom}
@@ -837,16 +970,22 @@ function StorefrontShell({
       {/* Drawers & Modals */}
       <ProductDetailDrawer
         productId={selectedProductId}
+        allProducts={catalogProducts}
         productLookup={productLookup}
         driveProductImages={driveProductImages}
         shortlist={shortlist}
+        compareIds={compareIds}
         onClose={() => setSelectedProductId(null)}
+        onSelectProduct={(id) => setSelectedProductId(id)}
         onAddToCart={(id) => {
           handleQuickAdd(id);
           setSelectedProductId(null);
           setCartOpen(true);
         }}
+        onQuickAddKeepOpen={handleQuickAdd}
         onToggleShortlist={handleToggleShortlist}
+        onToggleCompare={handleToggleCompare}
+        onAdjustStock={handleAdjustStock}
         onOpenStudioForProduct={(product) => {
           setStudioProduct(product);
           setActiveTab('studio');
@@ -865,12 +1004,54 @@ function StorefrontShell({
         hasWorkspaceToken={Boolean(workspaceToken)}
         onClose={() => setCartOpen(false)}
         onPlaceOrder={handlePlaceOrder}
+        onOpenInvoice={(order) => setInvoiceOrder(order)}
         onExportCartToSheets={() => {
           setCartOpen(false);
           handleExportCartOrBomSheet();
         }}
         onSaveInvoiceToDrive={handleSaveInvoiceToDrive}
       />
+
+      <WarehouseToolsModal
+        isOpen={warehouseTab !== null}
+        initialTab={warehouseTab ?? 'scanner'}
+        products={catalogProducts}
+        filteredProducts={warehouseFiltered.length > 0 ? warehouseFiltered : catalogProducts}
+        shortlist={shortlist}
+        driveProductImages={driveProductImages}
+        onClose={() => setWarehouseTab(null)}
+        onSelectProduct={(id) => setSelectedProductId(id)}
+        onQuickAdd={handleQuickAdd}
+        onAdjustStock={handleAdjustStock}
+      />
+
+      <CompareModal
+        isOpen={compareOpen}
+        products={Array.from(compareIds)
+          .map((id) => productLookup[id])
+          .filter(Boolean)}
+        driveProductImages={driveProductImages}
+        onClose={() => setCompareOpen(false)}
+        onRemoveProduct={(id) =>
+          setCompareIds((prev) => {
+            const next = new Set(prev);
+            next.delete(id);
+            return next;
+          })
+        }
+        onClearAll={() => {
+          setCompareIds(new Set());
+          setCompareOpen(false);
+        }}
+        onAddToCart={(id) => {
+          handleQuickAdd(id);
+          setCompareOpen(false);
+          setCartOpen(true);
+        }}
+        onInspectProduct={(id) => setSelectedProductId(id)}
+      />
+
+      <InvoicePreviewModal order={invoiceOrder} onClose={() => setInvoiceOrder(null)} />
 
       <ConfirmDialog
         config={confirmConfig}
@@ -885,7 +1066,7 @@ function StorefrontShell({
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-5 right-5 z-50 bg-[#101214] dark:bg-[#181B20] text-[#F3F4F6] text-xs font-medium px-4 py-3 rounded-[2px] border border-[#363C47] shadow-xl max-w-sm"
+          className="fixed bottom-5 right-5 z-50 bg-[#101214] dark:bg-[#181B20] text-[#F3F4F6] text-xs font-medium px-4 py-3 rounded-[2px] border border-[#363C47] shadow-xl max-w-sm print:hidden"
         >
           {toast}
         </div>

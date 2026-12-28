@@ -52,4 +52,8 @@ test('Dirty Dozen protections: PII isolation, email verification, strict keys, t
   assert.match(rules, /isValidId\(orderId\)/);
   assert.match(rules, /isValidId\(userId\)/);
   assert.match(rules, /isValidId\(bomId\)/);
+  assert.match(rules, /isValidId\(sku\)/);
+  // Fulfillment packed stage & inventory stock validation
+  assert.match(rules, /'packed'/);
+  assert.match(rules, /isValidInventoryStock\(incoming\(\), sku\)/);
 });
